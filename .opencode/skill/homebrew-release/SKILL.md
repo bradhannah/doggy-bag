@@ -84,16 +84,20 @@ Choose the appropriate version increment:
 Update the version number in all configuration files to ensure consistency:
 
 1. `package.json`
-2. `src-tauri/Cargo.toml`
-3. `src-tauri/tauri.conf.json`
-4. `src-tauri/tauri.conf.json` (ensure `version` is updated)
+2. `api/package.json`
+3. `src-tauri/Cargo.toml`
+4. `src-tauri/tauri.conf.json`
+5. `src-tauri/Cargo.lock` (only the `version` line under `name = "doggybag"`)
+
+Then, in `CHANGELOG.md`, add a `## [X.Y.Z] - YYYY-MM-DD` heading under `## [Unreleased]`, above the entries this release ships. If the merged work added no entries, write them now.
 
 You can use the `edit` tool to update these files.
 
 ```bash
 # Example: updating version to 0.5.0
-sed -i '' 's/"version": "0.4.1"/"version": "0.5.0"/' package.json src-tauri/tauri.conf.json
+sed -i '' 's/"version": "0.4.1"/"version": "0.5.0"/' package.json api/package.json src-tauri/tauri.conf.json
 sed -i '' 's/^version = "0.4.1"/version = "0.5.0"/' src-tauri/Cargo.toml
+# Cargo.lock: edit the doggybag entry by hand, because other crates can share the version number
 ```
 
 ### Step 4: Commit, Tag, and Push (CRITICAL)
@@ -102,7 +106,7 @@ The release workflow is **ONLY** triggered by pushing a tag starting with `v`. M
 
 ```bash
 # Commit the version bump
-git add package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json src-tauri/Cargo.lock
+git add package.json api/package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json src-tauri/Cargo.lock CHANGELOG.md
 git commit -m "chore: bump version to X.Y.Z"
 
 # Create tag and push (This triggers the release!)
@@ -123,17 +127,17 @@ https://github.com/bradhannah/doggy-bag/actions
 
 After pushing the tag, the GitHub Actions workflow (`.github/workflows/release.yml`) executes:
 
-1. **create-release** - Creates a draft GitHub Release with auto-generated notes
-2. **build-macos** - Builds the macOS ARM64 DMG:
+1. **build-macos** - Builds the macOS ARM64 DMG and publishes the release:
    - Installs dependencies (Bun, Node.js, Rust)
    - Builds the Tauri app with `npm run tauri build -- --target aarch64-apple-darwin`
    - Ad-hoc code signs the app bundle
-   - Creates and uploads the DMG
-   - Calculates SHA256 hash
-3. **publish-release** - Publishes the draft release
-4. **update-homebrew** - Dispatches `update-cask` event to `bradhannah/homebrew-doggy-bag` with:
+   - Creates the DMG and calculates its SHA256 hash
+   - Creates one GitHub Release for the tag with `gh release create`: auto-generated notes, DMG attached. The release stays a draft while the DMG uploads and is published once the upload finishes
+2. **update-homebrew** - Dispatches `update-cask` event to `bradhannah/homebrew-doggy-bag` with:
    - Version number (without `v` prefix)
    - SHA256 hash of the DMG
+
+Running the whole workflow again for a tag whose release is already published fails at the release step: `gh release create` refuses a tag that already has a published release. That protects the published DMG, whose SHA256 the Homebrew cask pins. Re-running only a failed `update-homebrew` job is fine; to rebuild, ship a new patch version.
 
 The Homebrew tap repository receives the dispatch and automatically:
 
@@ -149,7 +153,7 @@ Track progress at:
 
 ## Verification
 
-After the release completes:
+The workflow's Homebrew step is `continue-on-error`, so a green run does not prove the tap was updated. After the release completes, check that `Casks/doggy-bag.rb` in the tap shows the new `version` and that its `sha256` matches the DMG attached to the GitHub Release. Then:
 
 ```bash
 # Update Homebrew and check the new version
@@ -165,8 +169,9 @@ brew upgrade doggy-bag
 ```bash
 # Full release command sequence (replace X.Y.Z with actual version)
 git tag --sort=-v:refname | head -3  # Check latest tags
-# Edit src-tauri/tauri.conf.json to update version
-git add src-tauri/tauri.conf.json && git commit -m "chore: bump version to X.Y.Z"
+# Bump the version in the five files from Step 3 and add the CHANGELOG.md heading
+git add package.json api/package.json src-tauri/Cargo.toml src-tauri/tauri.conf.json src-tauri/Cargo.lock CHANGELOG.md
+git commit -m "chore: bump version to X.Y.Z"
 git tag vX.Y.Z && git push && git push origin vX.Y.Z
 ```
 
@@ -181,15 +186,12 @@ Push vX.Y.Z tag
 | (BudgetForFun)   |
 +------------------+
        |
-       +---> create-release (draft)
-       |
        +---> build-macos
        |         |
        |         +---> Build DMG
        |         +---> Calculate SHA256
-       |         +---> Upload to Release
-       |
-       +---> publish-release
+       |         +---> Create Release with DMG
+       |               (draft until uploaded, then published)
        |
        +---> update-homebrew
                  |
