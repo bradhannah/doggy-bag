@@ -13,9 +13,11 @@ pre-commit:
       run: ~/.bun/bin/bunx eslint {staged_files}
 
     # TypeScript/Svelte formatting (auto-format and re-stage)
+    # `git add -u` re-stages only files already in the index. Plain `git add` exits 1 for a
+    # tracked file whose folder is git-ignored (.opencode/), which failed the whole commit.
     - name: format
       glob: '*.{ts,js,svelte,json,css,html,md}'
-      run: ~/.bun/bin/bunx prettier --write {staged_files} && git add {staged_files}
+      run: ~/.bun/bin/bunx prettier --write {staged_files} && git add -u -- {staged_files}
 
     # Svelte type checking
     - name: typecheck
