@@ -50,7 +50,7 @@ for (const theme of ['dark', 'light']) {
       ).toBeVisible();
       await shoot(page, 'budget', theme, viewport.width);
 
-      await page.getByRole('button', { name: 'Record payment' }).first().click();
+      await page.getByRole('button', { name: /^Pay / }).first().click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await shoot(page, 'record-payment', theme, viewport.width);
       await page.keyboard.press('Escape');

@@ -162,6 +162,7 @@ import {
   createInsuranceClaimsHandlerDELETE,
   createClaimDocumentUploadHandler,
   createClaimDocumentDownloadHandler,
+  createClaimDocumentSaveHandler,
   createClaimDocumentDeleteHandler,
   createClaimSubmissionPOSTHandler,
   createClaimSubmissionPUTHandler,
@@ -419,6 +420,10 @@ export const routes: Array<{ path: string; definition: RouteDefinition }> = [
     definition: { method: 'GET', handler: createInsuranceClaimsSummaryHandler() },
   },
   // Insurance Claims - document routes must come before generic claims routes
+  {
+    path: '/api/insurance-claims/documents/save',
+    definition: { method: 'POST', handler: createClaimDocumentSaveHandler(), hasPathParam: true },
+  },
   {
     path: '/api/insurance-claims/documents',
     definition: { method: 'POST', handler: createClaimDocumentUploadHandler(), hasPathParam: true },

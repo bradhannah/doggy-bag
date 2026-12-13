@@ -6,6 +6,7 @@ import {
   getPlanStage,
   getPlanTasks,
   isMissingAmount,
+  listDate,
   planRole,
 } from './claim-progress';
 import { getInsuranceLineDisplay } from './budget-line-status';
@@ -201,5 +202,20 @@ describe('approvals saved without an amount (claim #2)', () => {
       tone: 'error',
       showAmount: false,
     });
+  });
+});
+
+describe('dates in the claims list', () => {
+  it('leaves the year off for this year', () => {
+    expect(listDate('2026-12-03', 2026)).toBe('Dec 3');
+  });
+
+  it('shows the year once the date is in another year', () => {
+    expect(listDate('2027-01-14', 2026)).toBe('Jan 14, 2027');
+    expect(listDate('2025-11-21', 2026)).toBe('Nov 21, 2025');
+  });
+
+  it('reads the day from a full timestamp without shifting it', () => {
+    expect(listDate('2026-12-03T23:30:00.000Z', 2026)).toBe('Dec 3');
   });
 });

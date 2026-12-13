@@ -13,10 +13,10 @@
   export let readOnly: boolean = false;
   export let hidePaidItems: boolean = false;
 
-  const dispatch = createEventDispatcher();
+  const dispatch = createEventDispatcher<{ refresh: { itemId: string; fromDialog: boolean } }>();
 
-  function handleRefresh() {
-    dispatch('refresh');
+  function handleRefresh(event: CustomEvent<{ itemId: string; fromDialog: boolean }>) {
+    dispatch('refresh', event.detail);
   }
 
   $: paidLabel = type === 'bills' ? 'Paid' : 'Received';
@@ -70,7 +70,6 @@
       {type}
       {month}
       readOnly={true}
-      isInsuranceSection={true}
       variant="flat"
       on:refresh={handleRefresh}
     />

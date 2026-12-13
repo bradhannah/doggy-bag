@@ -533,7 +533,10 @@ pub fn run() {
             let window_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Doggy Bag")
                 .inner_size(800.0, 600.0)
-                .min_inner_size(600.0, 400.0);
+                .min_inner_size(600.0, 400.0)
+                // macOS otherwise spends the first click on an inactive window just
+                // bringing it forward, so a button needed a second click.
+                .accept_first_mouse(true);
 
             // Enable devtools based on debug mode setting
             // Note: In debug builds, devtools is always available. In release builds,

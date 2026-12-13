@@ -77,7 +77,7 @@ test('a claim moves from the primary plan to the secondary', async ({ page, requ
 
   // The Budget counts the approval this month and shows the secondary without an amount
   await page.goto(`/month/${month}`);
-  const reimbursement = page.getByRole('button', { name: 'Mark received' });
+  const reimbursement = page.getByRole('button', { name: `Receive ${primary}`, exact: true });
   await expect(reimbursement).toBeVisible();
   await expect(page.getByText('Not submitted').first()).toBeVisible();
   await reimbursement.click();

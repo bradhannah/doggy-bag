@@ -7,6 +7,7 @@
   import OccurrenceRow from './OccurrenceRow.svelte';
   import ItemDetailsDrawer from './ItemDetailsDrawer.svelte';
   import PayCreditCardModal from './PayCreditCardModal.svelte';
+  import RowMenu from '../shared/RowMenu.svelte';
   import { apiClient } from '../../lib/api/client';
   import { success, error as showError } from '../../stores/toast';
   import { formatCurrency } from '$lib/utils/format';
@@ -19,7 +20,9 @@
   export let variant: 'card' | 'flat' = 'card';
   export let categoryName: string = '';
 
-  const dispatch = createEventDispatcher();
+  // itemId: which item changed, so the page can keep it where it is while it reloads.
+  // fromDialog: the change was saved from a dialog, so the pointer is not on the list.
+  const dispatch = createEventDispatcher<{ refresh: { itemId: string; fromDialog: boolean } }>();
 
   // Check if this is a payoff bill (only relevant for bills)
   $: isPayoffBill = type === 'bill' && (item as BillInstanceDetailed).is_payoff_bill === true;
@@ -115,8 +118,8 @@
   $: allClosed = closedCount === occurrences.length && occurrences.length > 0;
   $: isClosed = (item as unknown as { is_closed?: boolean }).is_closed ?? allClosed;
 
-  function handleOccurrenceUpdated() {
-    dispatch('refresh');
+  function handleOccurrenceUpdated(event: CustomEvent<{ fromDialog: boolean } | undefined>) {
+    dispatch('refresh', { itemId: item.id, fromDialog: event.detail?.fromDialog ?? false });
   }
 
   // Add ad-hoc occurrence
@@ -135,10 +138,10 @@
         expected_amount: item.expected_amount, // Full amount
       });
 
-      success('Occurrence added');
-      dispatch('refresh');
+      success('Payment added');
+      dispatch('refresh', { itemId: item.id, fromDialog: false });
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Failed to add occurrence');
+      showError(err instanceof Error ? err.message : 'Failed to add a payment');
     } finally {
       addingOccurrence = false;
     }
@@ -214,8 +217,20 @@
       <span class="ledger-amount item-amount debt" data-col="expected">
         {formatCurrency(Math.abs(payoffCurrentBalance))}
       </span>
+      <!-- While the card has a balance to pay off, the Paid column is the Pay button -->
       <span class="ledger-amount item-amount" class:positive={payoffPaidSoFar > 0} data-col="paid">
-        {payoffPaidSoFar > 0 ? formatCurrency(payoffPaidSoFar) : '—'}
+        {#if !readOnly && payoffRemaining > 0}
+          <button
+            class="btn btn-sm btn-tonal"
+            on:click={() => (showPayCCModal = true)}
+            aria-label="Pay {item.name}"
+            title="Record a payment to {payoffSourceName}"
+          >
+            Pay
+          </button>
+        {:else}
+          {payoffPaidSoFar > 0 ? formatCurrency(payoffPaidSoFar) : '—'}
+        {/if}
       </span>
     {:else}
       <span class="ledger-amount item-amount" class:muted={allUndecided} data-col="expected">
@@ -232,30 +247,60 @@
     {/if}
 
     <div class="ledger-actions">
-      {#if isPayoffBill && !readOnly}
-        <button class="btn btn-sm pay-btn" on:click={() => (showPayCCModal = true)}>Pay</button>
-      {/if}
-      {#if !readOnly && !isProtected}
-        <button
-          class="icon-btn"
-          on:click={handleAddOccurrence}
-          disabled={addingOccurrence}
-          aria-label="Add a payment to {item.name}"
-          title="Add occurrence"
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.5"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-        </button>
+      {#if !isVirtualInsurance}
+        <!-- Named differently from the payment rows' menus ("More options for …") -->
+        <RowMenu label="{item.name} options" disabled={addingOccurrence}>
+          {#if isPayoffBill && !readOnly}
+            <button class="menu-item" on:click={() => (showPayCCModal = true)} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Record a payment
+            </button>
+          {:else if !readOnly && !isProtected}
+            <button class="menu-item" on:click={handleAddOccurrence} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                aria-hidden="true"
+              >
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Add a payment
+            </button>
+          {/if}
+          <button class="menu-item" on:click={openDetailsDrawer} role="menuitem">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 11v5M12 8h.01" />
+            </svg>
+            View details
+          </button>
+        </RowMenu>
       {/if}
     </div>
   </div>
@@ -303,7 +348,7 @@
     currentBalance={Math.abs(payoffCurrentBalance)}
     paidSoFar={payoffPaidSoFar}
     remaining={payoffRemaining}
-    on:updated={() => dispatch('refresh')}
+    on:updated={() => dispatch('refresh', { itemId: item.id, fromDialog: true })}
   />
 {/if}
 
@@ -406,17 +451,6 @@
 
   .item-amount.debt {
     color: var(--error);
-  }
-
-  .pay-btn {
-    background: var(--purple);
-    border-color: var(--purple);
-    color: var(--text-inverse);
-  }
-
-  .pay-btn:hover:not(:disabled) {
-    background: var(--purple-hover);
-    border-color: var(--purple-hover);
   }
 
   .extra-banner {

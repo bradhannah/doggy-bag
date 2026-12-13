@@ -8,6 +8,8 @@ import {
 import { formatErrorForUser, getErrorStatus } from '../../utils/errors';
 import type { ClaimStatus, DocumentType } from '../../types';
 import { readFile } from 'fs/promises';
+import { homedir } from 'os';
+import { join } from 'path';
 
 const claimsService: InsuranceClaimsService = new InsuranceClaimsServiceImpl();
 
@@ -410,6 +412,8 @@ export function createClaimDocumentDownloadHandler() {
         headers: {
           'Content-Type': docInfo.mimeType,
           'Content-Length': String(fileBuffer.length),
+          // Shown in place, but a browser that saves it uses the uploaded name
+          'Content-Disposition': inlineDisposition(docInfo.filename),
         },
         status: 200,
       });
@@ -420,6 +424,59 @@ export function createClaimDocumentDownloadHandler() {
         JSON.stringify({
           error: formatErrorForUser(error),
           message: 'Failed to download document',
+        }),
+        {
+          headers: { 'Content-Type': 'application/json' },
+          status: getErrorStatus(error),
+        }
+      );
+    }
+  };
+}
+
+/** `inline` with the file name, readable by every browser whatever the name holds. */
+function inlineDisposition(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+/** Where "Download" puts a copy. DOWNLOADS_DIR lets tests keep out of the real folder. */
+function downloadsDirectory(): string {
+  return process.env.DOWNLOADS_DIR || join(homedir(), 'Downloads');
+}
+
+// POST /api/insurance-claims/{id}/documents/{docId}/save
+// Saves a copy in the Downloads folder. The app's own window cannot download a file
+// the way a browser does, so the backend, which runs on the same computer, does it.
+export function createClaimDocumentSaveHandler() {
+  return async (request: Request) => {
+    try {
+      const pathParts = new URL(request.url).pathname.split('/');
+      const claimId = pathParts[pathParts.indexOf('insurance-claims') + 1];
+      const docId = pathParts[pathParts.indexOf('documents') + 1];
+
+      const saved =
+        claimId && docId
+          ? await claimsService.saveDocumentCopy(claimId, docId, downloadsDirectory())
+          : null;
+      if (!saved) {
+        return new Response(JSON.stringify({ error: 'Document not found' }), {
+          headers: { 'Content-Type': 'application/json' },
+          status: 404,
+        });
+      }
+
+      return new Response(JSON.stringify(saved), {
+        headers: { 'Content-Type': 'application/json' },
+        status: 200,
+      });
+    } catch (error) {
+      console.error('[InsuranceClaimsHandler] Saving a document copy failed:', error);
+
+      return new Response(
+        JSON.stringify({
+          error: formatErrorForUser(error),
+          message: 'Failed to save the document to Downloads',
         }),
         {
           headers: { 'Content-Type': 'application/json' },

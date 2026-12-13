@@ -46,7 +46,9 @@ test('a savings plan added after budget creation lands in that month and is refl
   await expect(
     page.getByRole('button', { name: 'Savings: Workflow Emergency Fund', exact: true })
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Record payment', exact: true }).first().click();
+  await page
+    .getByRole('button', { name: 'Pay Savings: Workflow Emergency Fund', exact: true })
+    .click();
   await page
     .getByRole('dialog', { name: 'Record payment' })
     .getByRole('button', { name: 'Record payment $200.00', exact: true })

@@ -17,76 +17,75 @@
     }
   }
 
-  function handleClose() {
+  function handleAction() {
+    toast.action?.run();
     removeToast(toast.id);
   }
 </script>
 
+<!-- Clicks pass through a toast to the page under it; only its action takes them. -->
 <div class="toast toast-{toast.type}" role="alert">
-  <span class="toast-icon">{getIcon(toast.type)}</span>
+  <span class="toast-icon" aria-hidden="true">{getIcon(toast.type)}</span>
   <span class="toast-message">{toast.message}</span>
-  <button class="toast-close" on:click={handleClose} aria-label="Close"> ✕ </button>
+  {#if toast.action}
+    <button type="button" class="btn btn-sm btn-link toast-action" on:click={handleAction}>
+      {toast.action.label}
+    </button>
+  {/if}
 </div>
 
 <style>
   .toast {
     display: flex;
     align-items: center;
-    gap: 0.75rem;
-    padding: 0.875rem 1rem;
-    border-radius: 8px;
+    gap: var(--space-2);
+    min-height: var(--control-height);
+    max-width: calc(var(--panel-width-medium) * 0.75);
+    padding: var(--space-1) var(--space-3);
+    border-radius: var(--radius-md);
     background: var(--bg-elevated);
     border: 1px solid var(--border-default);
-    box-shadow: 0 4px 12px var(--shadow-medium);
-    min-width: 280px;
-    max-width: 400px;
-    animation: slideIn 0.3s ease-out;
+    box-shadow: var(--shadow-md);
+    box-sizing: border-box;
+    pointer-events: none;
+    animation: rise 0.2s ease-out;
   }
 
-  @keyframes slideIn {
+  @keyframes rise {
     from {
-      transform: translateX(100%);
+      transform: translateY(var(--space-2));
       opacity: 0;
     }
     to {
-      transform: translateX(0);
+      transform: translateY(0);
       opacity: 1;
     }
   }
 
   .toast-icon {
-    font-size: 1rem;
     flex-shrink: 0;
-    width: 1.25rem;
+    font-size: var(--font-size-md);
     text-align: center;
   }
 
   .toast-message {
     flex: 1;
-    font-size: 0.875rem;
+    font-size: var(--font-size-sm);
     line-height: 1.4;
     color: var(--text-primary);
   }
 
-  .toast-close {
-    background: none;
-    border: none;
-    color: var(--text-secondary);
-    cursor: pointer;
-    padding: 0.25rem;
-    font-size: 0.75rem;
-    opacity: 0.7;
-    transition: opacity 0.2s;
-  }
-
-  .toast-close:hover {
-    opacity: 1;
+  .toast-action {
+    flex-shrink: 0;
+    margin-right: calc(var(--space-2) * -1);
+    padding: 0 var(--space-2);
+    font-weight: 600;
+    pointer-events: auto;
   }
 
   /* Type-specific styles */
   .toast-success {
     border-color: var(--success-border);
-    background: var(--success-bg);
   }
 
   .toast-success .toast-icon {
@@ -95,7 +94,6 @@
 
   .toast-error {
     border-color: var(--error-border);
-    background: var(--error-bg);
   }
 
   .toast-error .toast-icon {
@@ -104,7 +102,6 @@
 
   .toast-warning {
     border-color: var(--warning-border);
-    background: var(--warning-bg);
   }
 
   .toast-warning .toast-icon {
@@ -113,7 +110,6 @@
 
   .toast-info {
     border-color: var(--border-focus);
-    background: var(--info-bg);
   }
 
   .toast-info .toast-icon {

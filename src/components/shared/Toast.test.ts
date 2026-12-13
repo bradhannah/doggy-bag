@@ -61,12 +61,7 @@ describe('Toast Component', () => {
 
       render(Toast, { props: { toast } });
 
-      // Error icon is ✕ but close button also has ✕, so check for multiple
-      const allX = screen.getAllByText('✕');
-      expect(allX.length).toBeGreaterThanOrEqual(1);
-      // Verify toast-icon class is present
-      const iconElement = allX.find((el) => el.classList.contains('toast-icon'));
-      expect(iconElement).toBeDefined();
+      expect(screen.getByText('✕').classList.contains('toast-icon')).toBe(true);
     });
 
     it('renders warning icon', () => {
@@ -160,8 +155,8 @@ describe('Toast Component', () => {
     });
   });
 
-  describe('close button', () => {
-    it('renders close button', () => {
+  describe('action', () => {
+    it('has no buttons when there is nothing to act on, so clicks pass through to the page', () => {
       const toast = createToast({
         id: 'toast-1',
         type: 'success',
@@ -170,37 +165,24 @@ describe('Toast Component', () => {
 
       render(Toast, { props: { toast } });
 
-      expect(screen.getByRole('button', { name: 'Close' })).toBeDefined();
+      expect(screen.queryByRole('button')).toBeNull();
     });
 
-    it('calls removeToast when close button is clicked', async () => {
+    it('runs the action and dismisses the toast when its button is clicked', async () => {
+      const run = vi.fn();
       const toast = createToast({
         id: 'toast-123',
         type: 'success',
-        message: 'Test',
+        message: 'Payment recorded',
+        action: { label: 'Undo', run },
       });
 
       render(Toast, { props: { toast } });
 
-      const closeButton = screen.getByRole('button', { name: 'Close' });
-      await fireEvent.click(closeButton);
+      await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
 
+      expect(run).toHaveBeenCalledTimes(1);
       expect(mockRemoveToast).toHaveBeenCalledWith('toast-123');
-    });
-
-    it('calls removeToast with correct toast id', async () => {
-      const toast = createToast({
-        id: 'unique-toast-id-456',
-        type: 'error',
-        message: 'Error occurred',
-      });
-
-      render(Toast, { props: { toast } });
-
-      const closeButton = screen.getByRole('button', { name: 'Close' });
-      await fireEvent.click(closeButton);
-
-      expect(mockRemoveToast).toHaveBeenCalledWith('unique-toast-id-456');
       expect(mockRemoveToast).toHaveBeenCalledTimes(1);
     });
   });

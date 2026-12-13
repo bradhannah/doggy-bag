@@ -1,491 +1,407 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
-  import { currentMonth, goToMonth } from '../../stores/ui';
-  import {
-    monthsStore,
-    monthlyLoading,
-    monthExists,
-    monthIsReadOnly,
-    leftoverSummary,
-    billInstances,
-    incomeInstances,
-    bankBalances,
-  } from '../../stores/months';
-  import Spinner from '../shared/Spinner.svelte';
+  /**
+   * Dashboard - Where the month stands at a glance: what will be left at month
+   * end, money in and out so far, what is late, what is due next, how the month
+   * compares with earlier ones, and what is in the bank.
+   *
+   * Every number comes from the month data the Budget page uses.
+   */
+  import { onDestroy, onMount } from 'svelte';
+  import { currentMonth, formatMonthDisplay, goToMonth } from '../../stores/ui';
+  import { monthsStore } from '../../stores/months';
+  import type { DetailedMonthData } from '../../stores/detailed-month';
   import {
     loadPaymentSources,
     loadPaymentSourcesIfNeeded,
     paymentSources,
-    isDebtAccount,
-    type PaymentSource,
   } from '../../stores/payment-sources';
-  import { success, error as showError } from '../../stores/toast';
-  import { apiUrl } from '$lib/api/client';
-  import { formatCurrency } from '$lib/utils/format';
-  import { onMount } from 'svelte';
+  import { success, error as showError, removeToast } from '../../stores/toast';
+  import { apiClient, ApiError } from '$lib/api/client';
+  import { formatCurrency, getTodayDateString } from '$lib/utils/format';
+  import {
+    addDays,
+    addMonths,
+    bankLabel,
+    bankSummary,
+    comparedWith,
+    countLine,
+    isFinished,
+    lateLine,
+    latePayments,
+    moneyFlow,
+    monthHistory,
+    monthName,
+    monthPosition,
+    monthPositionLine,
+    openPayments,
+    sumOf,
+    upcomingPayments,
+    type MonthSummary,
+    type OpenPayment,
+  } from '$lib/dashboard/overview';
+  import Spinner from '../shared/Spinner.svelte';
+  import ConfirmDialog from '../shared/ConfirmDialog.svelte';
   import MonthNotCreated from '../MonthNotCreated.svelte';
+  import EditCloseModal from '../DetailedView/EditCloseModal.svelte';
+  import MoneyFlow from './MoneyFlow.svelte';
+  import MonthHistory from './MonthHistory.svelte';
 
-  // Refresh function that can be called externally
-  export function refresh() {
-    if ($currentMonth) {
-      monthsStore.loadMonth($currentMonth);
-      loadPaymentSources();
-      loadAdjacentMonths();
+  // Longer lists end with a link to the rest in the Budget
+  const LIST_LIMIT = 6;
+
+  let today = getTodayDateString();
+  let detail: DetailedMonthData | null = null;
+  // The month after, when the next seven days reach into it
+  let nextDetail: DetailedMonthData | null = null;
+  let nextMonthMissing = false;
+  let summaries: MonthSummary[] = [];
+  let previousFinished = false;
+  let loadedMonth = '';
+  let loading = false;
+  let loadError = '';
+  let requestId = 0;
+
+  async function fetchDetail(month: string): Promise<DetailedMonthData | null> {
+    try {
+      return (await apiClient.get(`/api/months/${month}/detailed`)) as DetailedMonthData;
+    } catch (err) {
+      // A month that has not been created yet
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
     }
   }
 
-  // Load payment sources on mount
+  async function load(month: string) {
+    const id = ++requestId;
+    loading = true;
+    loadError = '';
+    // Another month starts from nothing; the same month keeps its numbers until
+    // the new ones arrive, so recording a payment does not blank the page
+    if (month !== loadedMonth) {
+      detail = null;
+      nextDetail = null;
+      nextMonthMissing = false;
+      previousFinished = false;
+    }
+
+    try {
+      today = getTodayDateString();
+      const [monthDetail, list] = await Promise.all([
+        fetchDetail(month),
+        apiClient.get('/api/months') as Promise<{ months?: MonthSummary[] }>,
+      ]);
+      if (id !== requestId) return;
+      detail = monthDetail;
+      summaries = list.months ?? [];
+      loadedMonth = month;
+
+      const next = addMonths(month, 1);
+      const reachesNext =
+        month === today.substring(0, 7) && addDays(today, 6).substring(0, 7) === next;
+      const previous = summaries.find((summary) => summary.month === addMonths(month, -1));
+      const [following, before] = await Promise.all([
+        monthDetail && reachesNext ? fetchDetail(next) : null,
+        monthDetail && previous && !previous.is_read_only ? fetchDetail(previous.month) : null,
+      ]);
+      if (id !== requestId) return;
+      nextDetail = following;
+      nextMonthMissing = Boolean(monthDetail) && reachesNext && following === null;
+      previousFinished = before !== null && isFinished(before);
+    } catch (err) {
+      if (id !== requestId) return;
+      loadError = err instanceof Error ? err.message : 'Could not load the dashboard';
+    } finally {
+      if (id === requestId) loading = false;
+    }
+  }
+
+  /** Reloads everything; the month bar's refresh button calls this. */
+  export function refresh() {
+    if (!$currentMonth) return;
+    loadPaymentSources();
+    load($currentMonth);
+  }
+
   onMount(() => {
     loadPaymentSourcesIfNeeded();
   });
 
-  // Load data when month changes
-  $: {
-    if ($currentMonth) {
-      monthsStore.loadMonth($currentMonth);
+  $: if ($currentMonth) load($currentMonth);
+
+  $: month = $currentMonth;
+  $: budgetHref = `/month/${month}`;
+  $: position = monthPosition(month, today);
+  $: isThisMonth = position.kind === 'current';
+  $: readOnly = summaries.find((summary) => summary.month === month)?.is_read_only ?? false;
+  $: breakdown = detail?.leftoverBreakdown ?? null;
+  $: open = detail ? openPayments(detail) : [];
+  $: late = latePayments(open, today);
+  $: upcoming = upcomingPayments([...open, ...(nextDetail ? openPayments(nextDetail) : [])], today);
+  $: flow = detail ? moneyFlow(detail, late) : null;
+  $: bank = detail ? bankSummary(detail, $paymentSources) : null;
+  $: stillOpen = detail ? !isFinished(detail) : false;
+  $: history = monthHistory(summaries, month, breakdown?.isValid ? breakdown.leftover : null);
+  $: compared = breakdown?.isValid
+    ? comparedWith(
+        breakdown.leftover,
+        summaries.find((summary) => summary.month === addMonths(month, -1))
+      )
+    : null;
+  // One name for the money in the accounts, wherever it appears
+  $: bankName = bankLabel(month, today);
+
+  // "$4,789" and ".05", so the cents can sit smaller beside the dollars
+  $: leftoverText = formatCurrency(breakdown?.leftover ?? 0);
+  $: leftoverDollars = leftoverText.substring(0, leftoverText.lastIndexOf('.'));
+  $: leftoverCents = leftoverText.substring(leftoverText.lastIndexOf('.'));
+
+  // ---- Late --------------------------------------------------------------
+  $: lateBills = late.filter((payment) => payment.type === 'bill');
+  $: lateIncome = late.filter((payment) => payment.type === 'income');
+  $: lateAside = [
+    lateBills.length > 0
+      ? `${countLine(lateBills.length, 'bill')} · ${formatCurrency(sumOf(late, 'bill'))}`
+      : '',
+    lateIncome.length > 0
+      ? `${countLine(lateIncome.length, 'income')} · ${formatCurrency(sumOf(late, 'income'))}`
+      : '',
+  ].filter(Boolean);
+  $: lateFooter =
+    lateBills.length > 0 && breakdown?.isValid
+      ? `Paying ${
+          lateBills.length === 1
+            ? 'it'
+            : lateBills.length === 2
+              ? 'both'
+              : `all ${lateBills.length}`
+        } today leaves ${formatCurrency(breakdown.bankBalances - sumOf(late, 'bill'))} in the bank.`
+      : '';
+
+  // ---- Next 7 days ---------------------------------------------------------
+  $: upcomingOut = sumOf(upcoming, 'bill');
+  $: upcomingIn = sumOf(upcoming, 'income');
+  $: upcomingAside = [
+    upcomingOut > 0 ? `${formatCurrency(upcomingOut)} out` : '',
+    upcomingIn > 0 ? `${formatCurrency(upcomingIn)} in` : '',
+  ].filter(Boolean);
+
+  function dayLabel(date: string): { weekday: string; day: string } {
+    if (date === today) return { weekday: 'Today', day: '' };
+    const [year, monthNumber, day] = date.split('-').map(Number);
+    return {
+      weekday: new Date(year, monthNumber - 1, day).toLocaleDateString('en-US', {
+        weekday: 'short',
+      }),
+      day: String(day),
+    };
+  }
+
+  // ---- Recording a payment -------------------------------------------------
+  let paying: OpenPayment | null = null;
+  let undoToastId: string | undefined;
+
+  function recordVerb(payment: OpenPayment): string {
+    return payment.type === 'bill' ? 'Pay' : 'Receive';
+  }
+
+  function handleRecorded(event: CustomEvent<{ toastId?: string } | undefined>) {
+    undoToastId = event.detail?.toastId;
+    paying = null;
+    load(month);
+  }
+
+  function handlePlanSaved() {
+    paying = null;
+    load(month);
+  }
+
+  async function undoPayment(payment: OpenPayment) {
+    try {
+      await apiClient.post(
+        `/api/months/${payment.month}/${payment.type}s/${payment.instanceId}/occurrences/${payment.occurrenceId}/reopen`,
+        {}
+      );
+      load(month);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Failed to reopen');
     }
   }
 
-  // Calculate previous and next months
-  function getAdjacentMonth(monthStr: string, offset: number): string {
-    const [year, m] = monthStr.split('-').map(Number);
-    const date = new Date(year, m - 1 + offset, 1);
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-  }
-
-  $: prevMonth = $currentMonth ? getAdjacentMonth($currentMonth, -1) : '';
-  $: nextMonth = $currentMonth ? getAdjacentMonth($currentMonth, 1) : '';
-
-  // Format month for display
-  function formatMonthDisplay(monthStr: string): string {
-    const [year, monthNum] = monthStr.split('-');
-    const date = new Date(parseInt(year), parseInt(monthNum) - 1);
-    return date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  }
-
-  function formatShortMonth(monthStr: string): string {
-    const [year, monthNum] = monthStr.split('-');
-    const date = new Date(parseInt(year), parseInt(monthNum) - 1);
-    return date.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-  }
-
-  // Types for items with occurrences (occurrence-only model)
-  interface Occurrence {
-    expected_amount: number;
-    is_closed: boolean;
-  }
-
-  interface ItemWithOccurrences {
-    occurrences?: Occurrence[];
-  }
-
-  // Helper to sum paid amounts from closed occurrences
-  function sumClosedOccurrences(item: ItemWithOccurrences): number {
-    return (item.occurrences || []).reduce(
-      (sum: number, occ: Occurrence) => sum + (occ.is_closed ? occ.expected_amount : 0),
-      0
-    );
-  }
-
-  // Type for bill/income instances with expected_amount
-  interface InstanceWithExpectedAmount {
-    expected_amount?: number;
-    amount?: number;
-    occurrences?: Occurrence[];
-    is_payoff_bill?: boolean;
-    payoff_source_id?: string;
-  }
-
-  // Calculate totals from instances - use expected_amount and occurrence-based payments
-  // Filter out payoff bills from regular bills calculation
-  $: regularBills = $billInstances.filter((b) => !(b as InstanceWithExpectedAmount).is_payoff_bill);
-  $: payoffBills = $billInstances.filter((b) => (b as InstanceWithExpectedAmount).is_payoff_bill);
-
-  $: billsExpected = regularBills.reduce(
-    (sum, b) => sum + ((b as InstanceWithExpectedAmount).expected_amount || b.amount || 0),
-    0
-  );
-  $: billsPaid = regularBills.reduce(
-    (sum, b) => sum + sumClosedOccurrences(b as ItemWithOccurrences),
-    0
-  );
-  $: billsRemaining = billsExpected - billsPaid;
-
-  $: incomeExpected = $incomeInstances.reduce(
-    (sum, i) => sum + ((i as InstanceWithExpectedAmount).expected_amount || i.amount || 0),
-    0
-  );
-  $: incomeReceived = $incomeInstances.reduce(
-    (sum, i) => sum + sumClosedOccurrences(i as ItemWithOccurrences),
-    0
-  );
-  $: incomeRemaining = incomeExpected - incomeReceived;
-
-  // CC Payoffs - calculate paid/remaining for each
-  interface CCPayoffInfo {
-    id: string;
-    name: string;
-    balance: number;
-    paid: number;
-    remaining: number;
-  }
-
-  $: ccPayoffs = payoffBills.map((bill) => {
-    const expected = (bill as InstanceWithExpectedAmount).expected_amount || bill.amount || 0;
-    const paid = sumClosedOccurrences(bill as ItemWithOccurrences);
-    const sourceId = (bill as InstanceWithExpectedAmount).payoff_source_id;
-    const source = $paymentSources.find((ps) => ps.id === sourceId);
-    return {
-      id: bill.id,
-      name: source?.name || bill.name,
-      balance: expected,
-      paid: paid,
-      remaining: expected - paid,
-    } as CCPayoffInfo;
+  // An Undo left on screen would reopen a payment on a page nobody is looking at
+  onDestroy(() => {
+    if (undoToastId) removeToast(undoToastId);
   });
 
-  $: totalCCPayoffs = ccPayoffs.reduce((sum, cc) => sum + cc.balance, 0);
-  $: _totalCCPaid = ccPayoffs.reduce((sum, cc) => sum + cc.paid, 0);
-  $: _totalCCRemaining = ccPayoffs.reduce((sum, cc) => sum + cc.remaining, 0);
+  // ---- Locking last month ----------------------------------------------------
+  $: previousMonth = addMonths(month, -1);
+  $: previousName = monthName(previousMonth);
+  let confirmingLock = false;
+  let locking = false;
 
-  // Adjacent month data
-  interface MonthSummary {
-    month: string;
-    exists: boolean;
-    isReadOnly: boolean;
-    leftover: number;
-    billsProgress: number;
-    incomeProgress: number;
-  }
-
-  let prevMonthData: MonthSummary | null = null;
-  let nextMonthData: MonthSummary | null = null;
-  let _loadingAdjacent = false;
-
-  async function loadAdjacentMonths() {
-    if (!$currentMonth) return;
-    _loadingAdjacent = true;
-
+  async function lockPreviousMonth() {
+    if (locking) return;
+    locking = true;
     try {
-      const [prevRes, nextRes] = await Promise.all([
-        fetch(apiUrl(`/api/months/${prevMonth}`)).catch(() => null),
-        fetch(apiUrl(`/api/months/${nextMonth}`)).catch(() => null),
-      ]);
-
-      if (prevRes && prevRes.ok) {
-        const data = await prevRes.json();
-        const billsExp =
-          data.bill_instances?.reduce(
-            (s: number, b: InstanceWithExpectedAmount) => s + (b.expected_amount || b.amount || 0),
-            0
-          ) || 0;
-        const billsPd =
-          data.bill_instances?.reduce(
-            (s: number, b: ItemWithOccurrences) => s + sumClosedOccurrences(b),
-            0
-          ) || 0;
-        const incExp =
-          data.income_instances?.reduce(
-            (s: number, i: InstanceWithExpectedAmount) => s + (i.expected_amount || i.amount || 0),
-            0
-          ) || 0;
-        const incRec =
-          data.income_instances?.reduce(
-            (s: number, i: ItemWithOccurrences) => s + sumClosedOccurrences(i),
-            0
-          ) || 0;
-
-        prevMonthData = {
-          month: prevMonth,
-          exists: true,
-          isReadOnly: data.is_read_only ?? false,
-          leftover: data.summary?.leftover ?? 0,
-          billsProgress: billsExp > 0 ? Math.round((billsPd / billsExp) * 100) : 0,
-          incomeProgress: incExp > 0 ? Math.round((incRec / incExp) * 100) : 0,
-        };
-      } else {
-        prevMonthData = {
-          month: prevMonth,
-          exists: false,
-          isReadOnly: false,
-          leftover: 0,
-          billsProgress: 0,
-          incomeProgress: 0,
-        };
-      }
-
-      if (nextRes && nextRes.ok) {
-        const data = await nextRes.json();
-        const billsExp =
-          data.bill_instances?.reduce(
-            (s: number, b: InstanceWithExpectedAmount) => s + (b.expected_amount || b.amount || 0),
-            0
-          ) || 0;
-        const billsPd =
-          data.bill_instances?.reduce(
-            (s: number, b: ItemWithOccurrences) => s + sumClosedOccurrences(b),
-            0
-          ) || 0;
-        const incExp =
-          data.income_instances?.reduce(
-            (s: number, i: InstanceWithExpectedAmount) => s + (i.expected_amount || i.amount || 0),
-            0
-          ) || 0;
-        const incRec =
-          data.income_instances?.reduce(
-            (s: number, i: ItemWithOccurrences) => s + sumClosedOccurrences(i),
-            0
-          ) || 0;
-
-        nextMonthData = {
-          month: nextMonth,
-          exists: true,
-          isReadOnly: data.is_read_only ?? false,
-          leftover: data.summary?.leftover ?? 0,
-          billsProgress: billsExp > 0 ? Math.round((billsPd / billsExp) * 100) : 0,
-          incomeProgress: incExp > 0 ? Math.round((incRec / incExp) * 100) : 0,
-        };
-      } else {
-        nextMonthData = {
-          month: nextMonth,
-          exists: false,
-          isReadOnly: false,
-          leftover: 0,
-          billsProgress: 0,
-          incomeProgress: 0,
-        };
-      }
+      await apiClient.post(`/api/months/${previousMonth}/lock`, {});
+      success(`${formatMonthDisplay(previousMonth)} locked`);
+      confirmingLock = false;
+      load(month);
     } catch (err) {
-      console.error('Failed to load adjacent months:', err);
+      showError(err instanceof Error ? err.message : 'Failed to lock month');
     } finally {
-      _loadingAdjacent = false;
+      locking = false;
     }
   }
 
-  // Load adjacent months when current month changes
-  $: if ($currentMonth && $monthExists) {
-    loadAdjacentMonths();
-  }
-
-  // Attention items
-  interface AttentionItem {
-    type: 'lock' | 'due_soon' | 'overdue' | 'incomplete';
-    message: string;
-    action?: () => void;
-    actionLabel?: string;
-  }
-
-  // Force reactivity by referencing dependencies
-  $: attentionItems = (() => {
-    // Reference dependencies so Svelte tracks them
-    void prevMonthData;
-    void $billInstances;
-    void prevMonth;
-    void $currentMonth;
-    return computeAttentionItems();
-  })();
-
-  function computeAttentionItems(): AttentionItem[] {
-    const items: AttentionItem[] = [];
-
-    // Check if previous month is complete and can be locked
-    if (prevMonthData?.exists && !prevMonthData.isReadOnly) {
-      const allBillsPaid = prevMonthData.billsProgress === 100;
-      const allIncomeReceived = prevMonthData.incomeProgress === 100;
-      if (allBillsPaid && allIncomeReceived) {
-        items.push({
-          type: 'lock',
-          message: `${formatShortMonth(prevMonth)} is complete and ready to lock`,
-          action: () => promptLockMonth(prevMonth),
-          actionLabel: 'Lock Month',
-        });
-      }
-    }
-
-    // Check for bills due soon (within 7 days)
-    // TODO: Implement due date checking when expected_date is added to instances
-    const _sevenDaysFromNow = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    const billsDueSoon = $billInstances.filter((b) => {
-      const isClosed = (b as { is_closed?: boolean }).is_closed ?? false;
-      if (isClosed) return false;
-      // If bill has expected_date, check if it's within 7 days
-      // For now, we don't have expected_date in the basic instance, so skip this
-      return false;
-    });
-
-    if (billsDueSoon.length > 0) {
-      items.push({
-        type: 'due_soon',
-        message: `${billsDueSoon.length} bill${billsDueSoon.length > 1 ? 's' : ''} due in the next 7 days`,
-        action: () => goto(`/month/${$currentMonth}`),
-        actionLabel: 'View',
-      });
-    }
-
-    return items;
-  }
-
-  // Lock month
-  let lockingMonth = false;
-  let showLockConfirm = false;
-  let monthToLock = '';
-
-  function promptLockMonth(month: string) {
-    monthToLock = month;
-    showLockConfirm = true;
-  }
-
-  function cancelLock() {
-    showLockConfirm = false;
-    monthToLock = '';
-  }
-
-  async function confirmLockMonth() {
-    if (!monthToLock) return;
-    lockingMonth = true;
-
-    try {
-      const response = await fetch(apiUrl(`/api/months/${monthToLock}/lock`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || 'Failed to lock month');
-      }
-
-      const data = await response.json();
-      success(data.message || `Month ${monthToLock} locked`);
-      showLockConfirm = false;
-      monthToLock = '';
-
-      // Reload adjacent months to update status
-      loadAdjacentMonths();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unknown error';
-      showError(message);
-    } finally {
-      lockingMonth = false;
-    }
-  }
-
-  // Create month
+  // ---- Creating the month ----------------------------------------------------
   let creating = false;
+
   async function handleCreateMonth() {
-    if (!$currentMonth) return;
+    if (!month) return;
     creating = true;
     try {
-      const created = await monthsStore.createMonth($currentMonth);
+      const created = await monthsStore.createMonth(month);
       if (created) {
-        success(`Month ${$currentMonth} created`);
-        loadAdjacentMonths();
+        success(`${formatMonthDisplay(month)} created`);
+        load(month);
+      } else {
+        showError('Failed to create month');
       }
-    } catch {
-      showError('Failed to create month');
     } finally {
       creating = false;
     }
   }
-
-  // Navigate to details
-  function viewDetails() {
-    goto(`/month/${$currentMonth}`);
-  }
-
-  function viewMonth(month: string) {
-    goToMonth(month);
-  }
-
-  // Bank balances - filter out savings/investment accounts (they're on /savings page)
-  // Also filter out pay_off_monthly accounts (they show in CC Payoffs section)
-  $: regularAccounts = $paymentSources.filter(
-    (ps: PaymentSource) => !ps.is_savings && !ps.is_investment && !ps.pay_off_monthly
-  );
-
-  // Only asset accounts for Starting Cash (no debt)
-  $: assetAccounts = regularAccounts.filter((ps: PaymentSource) => !isDebtAccount(ps.type));
-
-  // Get balance for a payment source (month-specific only)
-  function getBalance(source: PaymentSource): number | null {
-    return $bankBalances[source.id] ?? null;
-  }
-
-  // Calculate starting cash total
-  $: totalStartingCash = assetAccounts.reduce((sum, ps) => sum + (getBalance(ps) ?? 0), 0);
-
-  // API-driven leftover values (guaranteed to match Details sidebar)
-  $: apiLeftover = $leftoverSummary?.leftover ?? 0;
-  $: apiBankBalances = $leftoverSummary?.bankBalances ?? 0;
-  $: apiRemainingIncome = $leftoverSummary?.remainingIncome ?? 0;
-  $: apiRemainingExpenses = $leftoverSummary?.remainingExpenses ?? 0;
-  $: apiIsValid = $leftoverSummary?.isValid ?? false;
-  $: isPositive = apiLeftover >= 0;
 </script>
 
 <div class="dashboard">
-  {#if $monthlyLoading}
+  {#if loadError && !detail}
+    <div class="load-error" role="alert">
+      <p>{loadError}</p>
+      <button class="btn btn-secondary" on:click={() => load(month)}>Try again</button>
+    </div>
+  {:else if loading && loadedMonth !== month}
     <div class="loading-state">
       <Spinner size={36} label="Loading..." />
     </div>
-  {:else if !$monthExists}
+  {:else if !detail || !breakdown || !flow || !bank}
     <MonthNotCreated
-      monthDisplay={$currentMonth ? formatMonthDisplay($currentMonth) : 'This month'}
+      monthDisplay={month ? formatMonthDisplay(month) : 'This month'}
       {creating}
       on:create={handleCreateMonth}
     />
   {:else}
-    <!-- Budget Math Breakdown -->
-    <section class="budget-breakdown">
-      {#if $monthIsReadOnly}
-        <div class="locked-banner">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-            <rect
-              x="3"
-              y="11"
-              width="18"
-              height="11"
-              rx="2"
-              stroke="currentColor"
-              stroke-width="2"
-            />
-            <path
-              d="M7 11V7C7 4.23858 9.23858 2 12 2C14.7614 2 17 4.23858 17 7V11"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
-          <span>Month Locked</span>
-        </div>
-      {/if}
+    <header class="dash-head">
+      <p class="dash-date">
+        {monthPositionLine(position, today)}
+        {#if readOnly}
+          <span class="badge locked">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <rect
+                x="3"
+                y="11"
+                width="18"
+                height="11"
+                rx="2"
+                stroke="currentColor"
+                stroke-width="2"
+              />
+              <path
+                d="M7 11V7a5 5 0 0 1 10 0v4"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+              />
+            </svg>
+            Locked
+          </span>
+        {/if}
+      </p>
+      <a class="btn btn-secondary" href={budgetHref}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M5 12h14m0 0l-6-6m6 6l-6 6"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        Open Budget
+      </a>
+    </header>
 
-      <!-- Equation Bar (Hero Summary); without every balance the result would be a misleading $0 -->
-      {#if apiIsValid}
-        <div class="equation-bar">
-          <div class="equation-box positive">
-            <span class="eq-amount">{formatCurrency(apiBankBalances)}</span>
-            <span class="eq-label">Bank Balances</span>
-          </div>
-          <span class="eq-operator">+</span>
-          <div class="equation-box positive">
-            <span class="eq-amount">{formatCurrency(apiRemainingIncome)}</span>
-            <span class="eq-label">Remaining Income</span>
-          </div>
-          <span class="eq-operator negative">−</span>
-          <div class="equation-box negative">
-            <span class="eq-amount">{formatCurrency(apiRemainingExpenses)}</span>
-            <span class="eq-label">Remaining Expenses</span>
-          </div>
-          <span class="eq-equals">=</span>
-          <div class="equation-box result" class:positive={isPositive} class:negative={!isPositive}>
-            <span class="eq-amount">{formatCurrency(apiLeftover)}</span>
-            <span class="eq-label">LEFTOVER</span>
-          </div>
+    {#if previousFinished}
+      <div class="lock-prompt">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3" y="11" width="18" height="11" rx="2" stroke="currentColor" stroke-width="2" />
+          <path
+            d="M7 11V7a5 5 0 0 1 10 0v4"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          />
+        </svg>
+        <span>{previousName} is finished but not locked yet.</span>
+        <button class="link" on:click={() => (confirmingLock = true)}>Lock {previousName}</button>
+      </div>
+    {/if}
+
+    <!-- Left at month end -->
+    <section class="card hero" aria-label="Left at month end">
+      {#if breakdown.isValid}
+        <div class="hero-main">
+          <span class="eyebrow">Left at month end</span>
+          <span class="hero-amount" class:negative={breakdown.leftover < 0}>
+            {leftoverDollars}<span class="hero-cents">{leftoverCents}</span>
+          </span>
+          {#if compared}
+            <p class="hero-note">
+              <span class="compared" class:up={compared.direction === 'more'}>
+                {#if compared.direction !== 'same'}
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d={compared.direction === 'more'
+                        ? 'M3 17l6-6 4 4 8-8m0 0h-5m5 0v5'
+                        : 'M3 7l6 6 4-4 8 8m0 0h-5m5 0v-5'}
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                {/if}
+                <span>
+                  {compared.direction === 'same'
+                    ? `The same as ${compared.month}`
+                    : `${formatCurrency(compared.difference)} ${compared.direction} than ${compared.month}`}
+                </span>
+              </span>
+            </p>
+          {/if}
+          <p class="hero-note">
+            {stillOpen ? 'If everything planned happens.' : 'Nothing is still to come.'}
+          </p>
         </div>
+        <dl class="equation">
+          <div>
+            <dt><span class="op" aria-hidden="true">&nbsp;</span>{bankName}</dt>
+            <dd>{formatCurrency(breakdown.bankBalances)}</dd>
+          </div>
+          <div>
+            <dt><span class="op">+</span>Income still to come</dt>
+            <dd>{formatCurrency(breakdown.remainingIncome)}</dd>
+          </div>
+          <div>
+            <dt><span class="op">−</span>Expenses still to pay</dt>
+            <dd>{formatCurrency(breakdown.remainingExpenses)}</dd>
+          </div>
+          <div class="result">
+            <dt><span class="op">=</span>Left at month end</dt>
+            <dd>{leftoverText}</dd>
+          </div>
+        </dl>
       {:else}
-        <div class="equation-warning" role="status">
+        <div class="hero-warning" role="status">
           <svg
             width="20"
             height="20"
@@ -502,530 +418,497 @@
             />
           </svg>
           <div class="warning-copy">
-            <p class="warning-title">Leftover can't be calculated yet</p>
+            <p class="warning-title">What's left at month end can't be worked out yet</p>
             <p class="warning-text">
-              {$leftoverSummary?.errorMessage ?? 'Enter bank balances to calculate leftover.'}
+              {breakdown.errorMessage ?? 'Enter the bank balances to work it out.'}
             </p>
           </div>
-          <a class="btn btn-sm btn-secondary" href="/month/{$currentMonth}">Enter balances</a>
+          <a class="btn btn-sm btn-secondary" href={budgetHref}>Enter balances</a>
         </div>
       {/if}
-
-      <!-- Starting Cash Section (an empty operator column keeps it aligned with + and −) -->
-      <div class="math-section">
-        <div class="section-header">
-          <span class="section-operator" aria-hidden="true"></span>
-          <span class="section-title">STARTING CASH</span>
-        </div>
-        <div class="section-items indented">
-          {#each assetAccounts as account (account.id)}
-            <div class="item-row">
-              <span class="item-name">{account.name}</span>
-              <span class="item-dots"></span>
-              <span class="item-amount">{formatCurrency(getBalance(account) ?? 0)}</span>
-            </div>
-          {/each}
-          {#if assetAccounts.length === 0}
-            <div class="item-row empty">
-              <span class="item-name">No bank accounts configured</span>
-            </div>
-          {/if}
-        </div>
-        <div class="section-total">
-          <div class="total-line"></div>
-          <span class="total-amount">{formatCurrency(totalStartingCash)}</span>
-        </div>
-      </div>
-
-      <!-- Income Section -->
-      <div class="math-section income-section">
-        <div class="section-header">
-          <span class="section-operator">+</span>
-          <span class="section-title">INCOME</span>
-          <span class="section-expected">{formatCurrency(incomeExpected)}</span>
-        </div>
-        <div class="section-items indented">
-          <div class="item-row">
-            <span class="item-name">Received</span>
-            <span class="item-dots"></span>
-            <span class="item-amount">{formatCurrency(incomeReceived)}</span>
-          </div>
-          <div class="item-row">
-            <span class="item-name">Remaining</span>
-            <span class="item-dots"></span>
-            <span class="item-amount" class:complete={incomeRemaining === 0}>
-              {formatCurrency(incomeRemaining)}
-              {#if incomeRemaining === 0}
-                <span class="checkmark">✓</span>
-              {/if}
-            </span>
-          </div>
-        </div>
-        <div class="section-total">
-          <div class="total-line"></div>
-          <span class="total-amount">{formatCurrency(incomeExpected)}</span>
-        </div>
-      </div>
-
-      <!-- Bills Section -->
-      <div class="math-section bills-section">
-        <div class="section-header">
-          <span class="section-operator negative">−</span>
-          <span class="section-title">BILLS</span>
-          <span class="section-expected">{formatCurrency(billsExpected)}</span>
-        </div>
-        <div class="section-items indented">
-          <div class="item-row">
-            <span class="item-name">Paid</span>
-            <span class="item-dots"></span>
-            <span class="item-amount">{formatCurrency(billsPaid)}</span>
-          </div>
-          <div class="item-row">
-            <span class="item-name">Remaining</span>
-            <span class="item-dots"></span>
-            <span class="item-amount" class:complete={billsRemaining === 0}>
-              {formatCurrency(billsRemaining)}
-              {#if billsRemaining === 0}
-                <span class="checkmark">✓</span>
-              {/if}
-            </span>
-          </div>
-        </div>
-        <div class="section-total">
-          <div class="total-line"></div>
-          <span class="total-amount">{formatCurrency(billsExpected)}</span>
-        </div>
-      </div>
-
-      <!-- CC Payoffs Section -->
-      {#if ccPayoffs.length > 0}
-        <div class="math-section cc-section">
-          <div class="section-header">
-            <span class="section-operator negative">−</span>
-            <span class="section-title">CC PAYOFFS</span>
-          </div>
-          <div class="section-items indented">
-            {#each ccPayoffs as cc (cc.id)}
-              <div class="cc-group">
-                <div class="cc-name">{cc.name}</div>
-                <div class="cc-details">
-                  <div class="item-row">
-                    <span class="item-name">Balance</span>
-                    <span class="item-dots"></span>
-                    <span class="item-amount">{formatCurrency(cc.balance)}</span>
-                  </div>
-                  <div class="item-row">
-                    <span class="item-name">Paid</span>
-                    <span class="item-dots"></span>
-                    <span class="item-amount">{formatCurrency(cc.paid)}</span>
-                  </div>
-                  <div class="item-row">
-                    <span class="item-name">Remaining</span>
-                    <span class="item-dots"></span>
-                    <span class="item-amount" class:complete={cc.remaining === 0}>
-                      {formatCurrency(cc.remaining)}
-                      {#if cc.remaining === 0}
-                        <span class="checkmark">✓</span>
-                      {/if}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            {/each}
-          </div>
-          <div class="section-total">
-            <div class="total-line"></div>
-            <span class="total-amount">{formatCurrency(totalCCPayoffs)}</span>
-          </div>
-        </div>
-      {/if}
-
-      <button class="view-details-btn" on:click={viewDetails}>
-        View Details
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-          <path
-            d="M9 18L15 12L9 6"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
     </section>
 
-    <!-- Adjacent Months -->
-    <section class="adjacent-months">
-      <!-- Previous Month -->
-      <button class="month-card prev" on:click={() => viewMonth(prevMonth)}>
-        <div class="card-nav">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M15 18L9 12L15 6"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-          <span class="card-month">{formatShortMonth(prevMonth)}</span>
-        </div>
-        {#if prevMonthData?.exists}
-          <div class="card-status">
-            {#if prevMonthData.isReadOnly}
-              <span class="status-badge locked">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none">
-                  <rect
-                    x="3"
-                    y="11"
-                    width="18"
-                    height="11"
-                    rx="2"
-                    stroke="currentColor"
-                    stroke-width="2"
-                  />
+    <!-- Money in and out -->
+    <section class="card" aria-labelledby="flow-title">
+      <header class="card-head">
+        <h2 id="flow-title">Money in and out</h2>
+      </header>
+      <MoneyFlow {flow} />
+    </section>
+
+    {#if isThisMonth || late.length > 0}
+      <div class="pair" class:single={!isThisMonth}>
+        <!-- Late -->
+        <section class="card list-card" aria-labelledby="late-title">
+          <header class="card-head">
+            <h2 id="late-title" class:alert={late.length > 0}>
+              {#if late.length > 0}
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
                   <path
-                    d="M7 11V7C7 4.23858 9.23858 2 12 2C14.7614 2 17 4.23858 17 7V11"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
+                    d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"
                   />
                 </svg>
-                Locked
-              </span>
-            {:else if prevMonthData.billsProgress === 100 && prevMonthData.incomeProgress === 100}
-              <span class="status-badge complete">Complete</span>
-            {:else}
-              <span class="status-badge in-progress">In Progress</span>
-            {/if}
-          </div>
-          <div
-            class="card-leftover"
-            class:positive={prevMonthData.leftover >= 0}
-            class:negative={prevMonthData.leftover < 0}
-          >
-            {formatCurrency(prevMonthData.leftover)}
-          </div>
-        {:else}
-          <div class="card-empty">Not created</div>
-        {/if}
-      </button>
-
-      <!-- Next Month -->
-      <button class="month-card next" on:click={() => viewMonth(nextMonth)}>
-        <div class="card-nav">
-          <span class="card-month">{formatShortMonth(nextMonth)}</span>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M9 18L15 12L9 6"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </div>
-        {#if nextMonthData?.exists}
-          <div class="card-status">
-            {#if nextMonthData.isReadOnly}
-              <span class="status-badge locked">Locked</span>
-            {:else}
-              <span class="status-badge planned">Planned</span>
-            {/if}
-          </div>
-          <div
-            class="card-leftover"
-            class:positive={nextMonthData.leftover >= 0}
-            class:negative={nextMonthData.leftover < 0}
-          >
-            {formatCurrency(nextMonthData.leftover)}
-          </div>
-        {:else}
-          <div class="card-empty">Not created</div>
-        {/if}
-      </button>
-    </section>
-
-    <!-- Attention Needed -->
-    {#if attentionItems.length > 0}
-      <section class="attention-section">
-        <h3 class="attention-title">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
-            <path
-              d="M12 8V12M12 16H12.01M22 12C22 17.5228 17.5228 22 12 22C6.47715 22 2 17.5228 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12Z"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-          </svg>
-          Attention Needed
-        </h3>
-        <div class="attention-list">
-          {#each attentionItems as item (item.message)}
-            <div
-              class="attention-item"
-              class:lock={item.type === 'lock'}
-              class:due-soon={item.type === 'due_soon'}
-            >
-              <span class="attention-message">{item.message}</span>
-              {#if item.action}
-                <button class="attention-action" on:click={item.action}>
-                  {item.actionLabel}
-                </button>
               {/if}
-            </div>
-          {/each}
-        </div>
-      </section>
-    {/if}
-  {/if}
+              Late
+            </h2>
+            <span class="card-aside">
+              {#each lateAside as part (part)}<span>{part}</span>{/each}
+            </span>
+          </header>
+          {#if late.length === 0}
+            <p class="all-clear">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M5 12l5 5L20 7"
+                  stroke="currentColor"
+                  stroke-width="2.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              Nothing is late.
+            </p>
+          {:else}
+            <ul class="rows">
+              {#each late.slice(0, LIST_LIMIT) as payment (payment.key)}
+                <li class="row">
+                  <div class="row-text">
+                    <span class="row-title">
+                      <span class="row-name">{payment.name}</span>
+                      {#if payment.type === 'income'}
+                        <span class="badge badge-success">Income</span>
+                      {/if}
+                    </span>
+                    <span class="row-meta">{lateLine(payment, today)}</span>
+                  </div>
+                  <span class="row-amount">
+                    {payment.type === 'income' ? '+' : ''}{formatCurrency(payment.amount)}
+                  </span>
+                  {#if !readOnly}
+                    <button
+                      class="btn btn-sm btn-secondary row-action"
+                      aria-label="{recordVerb(payment)} {payment.name}"
+                      on:click={() => (paying = payment)}
+                    >
+                      {recordVerb(payment)}
+                    </button>
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+            {#if late.length > LIST_LIMIT}
+              <a class="card-link" href={budgetHref}>
+                {late.length - LIST_LIMIT} more in the Budget
+              </a>
+            {/if}
+            {#if lateFooter}
+              <p class="card-foot">{lateFooter}</p>
+            {/if}
+          {/if}
+        </section>
 
-  <!-- Lock Confirmation Modal -->
-  {#if showLockConfirm}
-    <div
-      class="modal-overlay"
-      role="presentation"
-      on:click={cancelLock}
-      on:keydown={(e) => e.key === 'Escape' && cancelLock()}
-    >
-      <div
-        class="modal-content"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="lock-modal-title"
-        tabindex="-1"
-        on:click|stopPropagation
-        on:keydown|stopPropagation
-      >
-        <div class="modal-icon">
-          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <rect
-              x="3"
-              y="11"
-              width="18"
-              height="11"
-              rx="2"
-              stroke="currentColor"
-              stroke-width="2"
-            />
-            <path
-              d="M7 11V7C7 4.23858 9.23858 2 12 2C14.7614 2 17 4.23858 17 7V11"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
-        </div>
-        <h3 id="lock-modal-title">Lock {formatMonthDisplay(monthToLock)}?</h3>
-        <p>
-          Locking this month will prevent any changes to bills, income, or expenses. You can unlock
-          it later if needed.
-        </p>
-        <div class="modal-actions">
-          <button class="btn btn-secondary" on:click={cancelLock} disabled={lockingMonth}
-            >Cancel</button
-          >
-          <button class="btn btn-primary" on:click={confirmLockMonth} disabled={lockingMonth}>
-            {lockingMonth ? 'Locking...' : 'Lock Month'}
-          </button>
-        </div>
+        <!-- Next 7 days -->
+        {#if isThisMonth}
+          <section class="card list-card" aria-labelledby="upcoming-title">
+            <header class="card-head">
+              <h2 id="upcoming-title">Next 7 days</h2>
+              <span class="card-aside">
+                {#each upcomingAside as part (part)}<span>{part}</span>{/each}
+              </span>
+            </header>
+            {#if upcoming.length === 0}
+              <p class="all-clear quiet">Nothing is due in the next 7 days.</p>
+            {:else}
+              <ul class="rows">
+                {#each upcoming.slice(0, LIST_LIMIT) as payment (payment.key)}
+                  {@const label = dayLabel(payment.date)}
+                  <li class="row">
+                    <span class="row-day">
+                      {label.weekday}
+                      {#if label.day}<strong>{label.day}</strong>{/if}
+                    </span>
+                    <span class="row-name">{payment.name}</span>
+                    {#if payment.type === 'income'}
+                      <span class="badge badge-success">Income</span>
+                    {/if}
+                    <span class="row-amount">
+                      {payment.type === 'income' ? '+' : ''}{formatCurrency(payment.amount)}
+                    </span>
+                  </li>
+                {/each}
+              </ul>
+              {#if upcoming.length > LIST_LIMIT}
+                <p class="card-foot">and {upcoming.length - LIST_LIMIT} more</p>
+              {/if}
+            {/if}
+            {#if nextMonthMissing}
+              <p class="card-foot">
+                {monthName(addMonths(month, 1))} has not been created yet, so its first days are not shown.
+              </p>
+            {/if}
+            <a class="card-link" href={budgetHref}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path
+                  d="M5 12h14m0 0l-6-6m6 6l-6 6"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              Everything in the Budget
+            </a>
+          </section>
+        {/if}
       </div>
+    {/if}
+
+    <div class="pair">
+      <!-- Month over month -->
+      <section class="card" aria-labelledby="history-title">
+        <header class="card-head">
+          <h2 id="history-title">Month over month</h2>
+          <span class="card-aside">left at month end</span>
+        </header>
+        <MonthHistory
+          {history}
+          projected={position.kind !== 'past' || stillOpen}
+          on:select={(event) => goToMonth(event.detail)}
+        />
+      </section>
+
+      <!-- In the bank -->
+      <section class="card list-card" aria-labelledby="bank-title">
+        <header class="card-head">
+          <h2 id="bank-title">{bankName}</h2>
+          <span class="card-aside">{bank.entered}</span>
+        </header>
+        {#if bank.rows.length === 0}
+          <p class="all-clear quiet">No bank accounts are set up yet.</p>
+        {:else}
+          <dl class="bank-rows">
+            {#each bank.rows as row (row.id)}
+              <div>
+                <dt>{row.name}</dt>
+                <dd class:missing={row.balance === null}>
+                  {row.balance === null ? 'Not entered' : formatCurrency(row.balance)}
+                </dd>
+              </div>
+            {/each}
+            <div class="total">
+              <dt>Total</dt>
+              <dd>{formatCurrency(bank.total)}</dd>
+            </div>
+          </dl>
+        {/if}
+        {#if !readOnly}
+          <a class="card-link" href={budgetHref}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            Update balances
+          </a>
+        {/if}
+      </section>
     </div>
   {/if}
 </div>
 
+<!-- The Budget's own dialog, so a payment is recorded the same way from either page -->
+<EditCloseModal
+  open={paying !== null}
+  mode="record"
+  type={paying?.type ?? 'bill'}
+  month={paying?.month ?? month}
+  instanceId={paying?.instanceId ?? ''}
+  occurrenceId={paying?.occurrenceId ?? ''}
+  itemName={paying?.name ?? ''}
+  expectedAmount={paying?.amount ?? 0}
+  expectedDate={paying?.date ?? ''}
+  existingNotes={paying?.notes ?? ''}
+  existingPaymentSourceId={paying?.paymentSourceId}
+  onUndo={paying
+    ? (
+        (payment) => () =>
+          undoPayment(payment)
+      )(paying)
+    : undefined}
+  on:close={() => (paying = null)}
+  on:saved={handlePlanSaved}
+  on:closed={handleRecorded}
+/>
+
+<ConfirmDialog
+  open={confirmingLock}
+  title="Lock {formatMonthDisplay(previousMonth)}?"
+  message="Locking stops changes to its bills, income and balances. You can unlock it again later."
+  confirmText={locking ? 'Locking...' : `Lock ${previousName}`}
+  confirmStyle="primary"
+  on:confirm={lockPreviousMonth}
+  on:cancel={() => (confirmingLock = false)}
+/>
+
 <style>
   .dashboard {
-    max-width: var(--content-max-sm);
+    display: flex;
+    flex-direction: column;
+    gap: var(--card-gap);
+    max-width: var(--content-max-setup);
     margin: 0 auto;
-    padding: var(--space-4) var(--content-padding) var(--content-padding) var(--content-padding);
+    padding: var(--space-4) var(--content-padding) var(--content-padding);
   }
 
-  @media (max-width: 768px) {
-    .dashboard {
-      padding: var(--space-3) var(--content-padding-mobile) var(--content-padding-mobile)
-        var(--content-padding-mobile);
-    }
-  }
-
-  .loading-state {
-    text-align: center;
-    padding: 60px 20px;
+  .loading-state,
+  .load-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-8) var(--space-5);
     color: var(--text-secondary);
+    text-align: center;
   }
 
-  /* Budget Breakdown Section */
-  .budget-breakdown {
-    background: var(--bg-surface);
-    border-radius: var(--radius-xl);
-    border: 1px solid var(--border-default);
-    padding: var(--space-6);
-    margin-bottom: var(--card-gap);
+  .load-error p {
+    margin: 0;
   }
 
-  .locked-banner {
+  /* Date line and the way into the Budget */
+  .dash-head {
     display: flex;
     align-items: center;
-    justify-content: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+
+  .dash-date {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: 0;
+    font-size: var(--font-size-md);
+    color: var(--text-secondary);
+  }
+
+  .badge.locked {
+    gap: var(--space-1);
+    background: var(--purple-bg);
+    color: var(--purple);
+  }
+
+  .lock-prompt {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
     gap: var(--space-2);
     padding: var(--space-2) var(--space-4);
-    margin-bottom: var(--space-4);
-    background: var(--warning-bg);
-    border: 1px solid var(--warning-border);
+    border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
-    color: var(--warning);
-    font-size: 0.85rem;
-    font-weight: 500;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
   }
 
-  /* Math Sections */
-  .math-section {
-    margin-bottom: var(--space-5);
+  .link {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
   }
 
-  .section-header {
+  .link:hover {
+    text-decoration: underline;
+  }
+
+  /* Cards */
+  .card {
+    min-width: 0;
+    padding: var(--space-5) var(--space-6);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    background: var(--bg-surface);
+  }
+
+  .card-head {
     display: flex;
     align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  .card-head h2 {
+    display: inline-flex;
+    align-items: center;
     gap: var(--space-2);
-    margin-bottom: var(--space-2);
-  }
-
-  .section-operator {
-    flex-shrink: 0;
-    font-size: 1.1rem;
-    font-weight: 700;
-    color: var(--success);
-    width: var(--space-5);
-    text-align: center;
-  }
-
-  .section-operator.negative {
-    color: var(--error);
-  }
-
-  .section-title {
-    font-size: 0.75rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-  }
-
-  .section-expected {
-    margin-left: auto;
-    font-size: 0.85rem;
+    margin: 0;
+    font-size: var(--font-size-lg);
     font-weight: 600;
     color: var(--text-primary);
   }
 
-  .section-items {
+  .card-head h2.alert svg {
+    color: var(--warning);
+  }
+
+  .card-aside {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0 var(--space-3);
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+    text-align: right;
+  }
+
+  .card-aside span {
+    white-space: nowrap;
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--card-gap);
+  }
+
+  .pair.single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Left at month end */
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, calc(var(--space-8) * 11));
+    align-items: center;
+    gap: var(--space-6);
+  }
+
+  .hero-main {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
+    min-width: 0;
   }
 
-  /* Items start under the section title, past the operator column */
-  .section-items.indented {
-    padding-left: calc(var(--space-5) + var(--space-2));
+  .eyebrow {
+    font-size: var(--font-size-2xs);
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-secondary);
   }
 
-  /* Baseline alignment puts the leader dots on the text line, not mid-row */
-  .item-row {
-    display: flex;
-    align-items: baseline;
-    font-size: 0.875rem;
+  .hero-amount {
+    font-size: calc(var(--font-size-xl) * 2.25);
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
     color: var(--text-primary);
   }
 
-  .item-row.empty {
-    color: var(--text-tertiary);
-    font-style: italic;
+  .hero-amount.negative {
+    color: var(--error);
   }
 
-  .item-name {
-    flex-shrink: 0;
+  .hero-cents {
+    font-size: 0.45em;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--text-secondary);
   }
 
-  .item-dots {
-    flex: 1;
-    border-bottom: 1px dotted var(--border-hover);
-    margin: 0 var(--space-2);
-    min-width: var(--space-5);
+  .hero-note {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
   }
 
-  .item-amount {
-    flex-shrink: 0;
-    font-weight: 500;
-    text-align: right;
-    min-width: calc(var(--space-8) * 2.5);
+  .compared {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--text-primary);
   }
 
-  .item-amount.complete {
+  .compared.up svg {
     color: var(--success);
   }
 
-  .checkmark {
-    margin-left: 4px;
-    color: var(--success);
-  }
-
-  /* The sum rule sits above the total, like a hand-written addition */
-  .section-total {
+  .equation {
     display: flex;
     flex-direction: column;
-    align-items: flex-end;
-    margin-top: var(--space-2);
+    gap: var(--space-1);
+    margin: 0;
   }
 
-  .total-line {
-    width: calc(var(--space-8) * 3);
-    border-top: 1px solid var(--border-hover);
-    margin-bottom: var(--space-1);
+  .equation div,
+  .bank-rows div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
   }
 
-  .total-amount {
-    font-size: 0.9rem;
+  .equation dt {
+    display: flex;
+    font-size: var(--font-size-md);
+    color: var(--text-secondary);
+  }
+
+  .equation dd,
+  .bank-rows dd {
+    margin: 0;
+    font-size: var(--font-size-md);
+    color: var(--text-primary);
+  }
+
+  /* The signs line up in a column of their own */
+  .op {
+    flex-shrink: 0;
+    width: var(--space-5);
+    color: var(--text-secondary);
+  }
+
+  .equation .result,
+  .bank-rows .total {
+    margin-top: var(--space-1);
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--border-default);
+  }
+
+  .equation .result dt,
+  .equation .result dd,
+  .bank-rows .total dt,
+  .bank-rows .total dd {
     font-weight: 600;
     color: var(--text-primary);
-    min-width: calc(var(--space-8) * 2.5);
-    text-align: right;
   }
 
-  /* CC Payoffs */
-  .cc-group {
-    margin-bottom: var(--space-3);
-  }
-
-  .cc-group:last-child {
-    margin-bottom: 0;
-  }
-
-  .cc-name {
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--purple);
-    margin-bottom: var(--space-1);
-  }
-
-  .cc-details {
-    padding-left: var(--space-3);
-  }
-
-  .equation-warning {
+  .hero-warning {
+    grid-column: 1 / -1;
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    margin: 0 0 var(--space-6);
-    padding: var(--space-4);
-    background: var(--warning-bg);
-    border: 1px solid var(--warning-border);
-    border-radius: var(--radius-lg);
     color: var(--warning);
-  }
-
-  .equation-warning svg {
-    flex-shrink: 0;
   }
 
   .warning-copy {
@@ -1037,374 +920,181 @@
     margin: 0;
     font-size: var(--font-size-md);
     font-weight: 600;
+    color: var(--text-primary);
   }
 
   .warning-text {
-    margin: var(--space-1) 0 0;
+    margin: 0;
     font-size: var(--font-size-sm);
     color: var(--text-secondary);
   }
 
-  /* Equation Bar */
-  .equation-bar {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-2);
-    padding: var(--space-5) var(--space-3);
-    margin: 0 0 var(--space-6);
-    background: var(--bg-elevated);
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-default);
-    flex-wrap: wrap;
-  }
-
-  .equation-box {
+  /* Lists: late, next 7 days, bank accounts */
+  .list-card {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    padding: var(--space-4) var(--space-3);
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-hover);
-    min-width: 70px;
   }
 
-  .equation-box.positive {
-    border-color: var(--success-border);
-    background: var(--success-bg);
+  .rows {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
 
-  .equation-box.negative {
-    border-color: var(--error-border);
-    background: var(--error-bg);
-  }
-
-  .equation-box.result {
-    min-width: 90px;
-  }
-
-  .equation-box.result.positive {
-    border-color: var(--success);
-    background: var(--success-bg);
-  }
-
-  .equation-box.result.negative {
-    border-color: var(--error);
-    background: var(--error-bg);
-  }
-
-  .eq-amount {
-    font-size: 0.95rem;
-    font-weight: 700;
-    color: var(--text-primary);
-  }
-
-  .equation-box.positive .eq-amount {
-    color: var(--success);
-  }
-
-  .equation-box.negative .eq-amount {
-    color: var(--error);
-  }
-
-  .eq-label {
-    font-size: 0.65rem;
-    font-weight: 600;
-    color: var(--text-secondary);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    margin-top: 2px;
-  }
-
-  .eq-operator {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: var(--success);
-  }
-
-  .eq-operator.negative {
-    color: var(--error);
-  }
-
-  .eq-equals {
-    font-size: 1.25rem;
-    font-weight: 700;
-    color: var(--text-secondary);
-  }
-
-  /* View Details Button */
-  .view-details-btn {
+  .row {
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: var(--space-2);
-    width: 100%;
-    height: var(--button-height);
-    background: transparent;
-    border: 1px solid var(--accent);
-    border-radius: var(--radius-md);
-    color: var(--accent);
-    font-size: 0.95rem;
+    gap: var(--space-3);
+    min-height: calc(var(--control-height) + var(--space-1));
+    padding: var(--space-1) 0;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .row:first-child {
+    border-top: none;
+  }
+
+  .row-text {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .row-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-md);
     font-weight: 500;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .view-details-btn:hover {
-    background: var(--accent);
-    color: var(--text-inverse);
-  }
-
-  /* Adjacent Months */
-  .adjacent-months {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--card-gap);
-    margin-bottom: var(--card-gap);
-  }
-
-  .month-card {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-    padding: var(--space-4);
-    background: var(--bg-surface);
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-default);
-    cursor: pointer;
-    transition: all 0.2s;
-    text-align: left;
-  }
-
-  .month-card:hover {
-    border-color: var(--accent);
-    background: var(--accent-muted);
-  }
-
-  .month-card.next {
-    text-align: right;
-  }
-
-  .card-nav {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--text-secondary);
-  }
-
-  .month-card.next .card-nav {
-    justify-content: flex-end;
-  }
-
-  .card-month {
-    font-size: 0.95rem;
-    font-weight: 600;
     color: var(--text-primary);
   }
 
-  .card-status {
-    margin-top: 4px;
+  .row-title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
   }
 
-  .status-badge {
+  .row-title .row-name {
+    flex: 0 1 auto;
+  }
+
+  /* Pay and Receive are the same width, so the amounts beside them line up */
+  .row-action {
+    flex-shrink: 0;
+    min-width: calc(var(--space-8) * 2 + var(--space-3));
+  }
+
+  .row-meta {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+  }
+
+  .row-day {
+    flex-shrink: 0;
+    width: calc(var(--space-8) + var(--space-5));
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+  }
+
+  .row-day strong {
+    color: var(--text-primary);
+  }
+
+  .row-amount {
+    flex-shrink: 0;
+    font-size: var(--font-size-md);
+    color: var(--text-primary);
+  }
+
+  .all-clear {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0;
+    font-size: var(--font-size-md);
+    color: var(--text-primary);
+  }
+
+  .all-clear svg {
+    color: var(--success);
+  }
+
+  .all-clear.quiet {
+    color: var(--text-secondary);
+  }
+
+  .card-foot {
+    margin: var(--space-3) 0 0;
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary);
+  }
+
+  /* A card's closing line sits at its foot, so paired cards end level */
+  .list-card > .card-foot:last-child,
+  .list-card > .card-link:last-child {
+    margin-top: auto;
+    padding-top: var(--space-3);
+  }
+
+  .card-link {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 4px 10px;
-    border-radius: 12px;
-    font-size: 0.7rem;
+    align-self: flex-start;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    font-size: var(--font-size-sm);
     font-weight: 600;
-    text-transform: uppercase;
-  }
-
-  .status-badge.locked {
-    background: var(--warning-bg);
-    color: var(--warning);
-  }
-
-  .status-badge.complete {
-    background: var(--success-bg);
-    color: var(--success);
-  }
-
-  .status-badge.in-progress {
-    background: var(--accent-muted);
     color: var(--accent);
+    text-decoration: none;
   }
 
-  .status-badge.planned {
-    background: var(--purple-bg);
-    color: var(--purple);
+  .card-link:hover {
+    text-decoration: underline;
   }
 
-  .card-leftover {
-    font-size: 1.1rem;
-    font-weight: 700;
-  }
-
-  .card-leftover.positive {
-    color: var(--success);
-  }
-
-  .card-leftover.negative {
-    color: var(--error);
-  }
-
-  .card-empty {
-    font-size: 0.85rem;
-    color: var(--text-tertiary);
-    font-style: italic;
-  }
-
-  /* Attention Section */
-  .attention-section {
-    background: var(--bg-surface);
-    border-radius: var(--radius-lg);
-    border: 1px solid var(--border-default);
-    padding: var(--space-4);
-  }
-
-  .attention-title {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 0 0 var(--space-4);
-    font-size: 0.9rem;
-    font-weight: 600;
-    color: var(--warning);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .attention-list {
+  .bank-rows {
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
+    margin: 0;
   }
 
-  .attention-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: var(--space-3) var(--space-4);
-    background: var(--warning-bg);
-    border-radius: var(--radius-md);
-    border: 1px solid var(--warning-border);
+  .bank-rows dt {
+    font-size: var(--font-size-md);
+    color: var(--text-secondary);
   }
 
-  .attention-message {
-    font-size: 0.875rem;
-    color: var(--text-primary);
+  .bank-rows dd.missing {
+    color: var(--text-tertiary);
   }
 
-  .attention-action {
-    height: var(--button-height-sm);
-    padding: 0 14px;
-    background: transparent;
-    border: 1px solid var(--accent);
-    border-radius: var(--radius-sm);
-    color: var(--accent);
-    font-size: 0.8rem;
-    font-weight: 500;
-    cursor: pointer;
-    transition: all 0.2s;
+  /* Side by side, a card needs room for a name, an amount and a button */
+  @media (max-width: 1100px) {
+    .pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
-  .attention-action:hover {
-    background: var(--accent);
-    color: var(--text-inverse);
+  @media (max-width: 860px) {
+    .hero {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
-  /* Responsive */
   @media (max-width: 768px) {
-    .adjacent-months {
-      grid-template-columns: 1fr;
+    .dashboard {
+      padding: var(--space-3) var(--content-padding-mobile) var(--content-padding-mobile);
     }
 
-    .equation-bar {
-      gap: var(--space-1);
-      padding: var(--space-3);
+    .card {
+      padding: var(--space-4);
     }
-
-    .equation-box {
-      min-width: 55px;
-      padding: var(--space-3) var(--space-2);
-    }
-
-    .eq-amount {
-      font-size: 0.8rem;
-    }
-
-    .eq-operator,
-    .eq-equals {
-      font-size: 1rem;
-    }
-  }
-
-  /* Modal Styles */
-  .modal-overlay {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    background: var(--overlay-bg);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: var(--z-modal);
-  }
-
-  .modal-content {
-    background: var(--bg-surface);
-    border-radius: var(--radius-xl);
-    border: 1px solid var(--border-default);
-    padding: var(--space-8);
-    max-width: var(--modal-width-sm);
-    width: 90%;
-    text-align: center;
-  }
-
-  .modal-icon {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 64px;
-    height: 64px;
-    margin: 0 auto 20px;
-    background: var(--warning-bg);
-    border-radius: 50%;
-    color: var(--warning);
-  }
-
-  .modal-content h3 {
-    margin: 0 0 12px;
-    font-size: 1.25rem;
-    font-weight: 600;
-    color: var(--text-primary);
-  }
-
-  .modal-content p {
-    margin: 0 0 24px;
-    font-size: 0.9rem;
-    color: var(--text-secondary);
-    line-height: 1.5;
-  }
-
-  .modal-actions {
-    display: flex;
-    gap: var(--space-3);
-    justify-content: flex-end;
-  }
-
-  .btn-secondary {
-    background: transparent;
-    border: 1px solid var(--border-hover);
-    color: var(--text-secondary);
-  }
-
-  .btn-secondary:hover:not(:disabled) {
-    border-color: var(--border-hover);
-    color: var(--text-primary);
   }
 </style>

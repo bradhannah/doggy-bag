@@ -130,14 +130,20 @@ function createMonthsStore() {
     async loadMonth(month: string): Promise<void> {
       const id = ++requestId;
       activeMonth = month;
-      update((state) => ({
-        ...state,
-        data: state.data?.month === month ? state.data : null,
-        loading: true,
-        error: null,
-        exists: false,
-        isReadOnly: false,
-      }));
+      update((state) => {
+        // Reloading the month already on screen keeps what is known about it. Saying
+        // "doesn't exist" until the answer comes back made pages swap their content
+        // for "Month Not Created" and rebuild it, which lost clicks made meanwhile.
+        const sameMonth = state.data?.month === month;
+        return {
+          ...state,
+          data: sameMonth ? state.data : null,
+          loading: true,
+          error: null,
+          exists: sameMonth ? state.exists : false,
+          isReadOnly: sameMonth ? state.isReadOnly : false,
+        };
+      });
 
       try {
         // Try to load existing month data

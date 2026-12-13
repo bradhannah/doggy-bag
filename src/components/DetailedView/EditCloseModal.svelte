@@ -24,11 +24,13 @@
   export let expectedDate = ''; // YYYY-MM-DD
   export let existingNotes = '';
   export let existingPaymentSourceId: string | undefined = undefined;
+  // Reopens the payment. Offered on the toast after a payment in full is recorded.
+  export let onUndo: (() => void) | undefined = undefined;
 
   const dispatch = createEventDispatcher<{
     close: void;
     saved: void;
-    closed: void;
+    closed: { toastId?: string };
   }>();
 
   // Form state
@@ -203,12 +205,16 @@
         payment_source_id: paymentSourceId || undefined,
       });
 
-      const message =
+      // Reopening puts back a payment in full; it can't restore a skipped amount
+      const toastId =
         closeOption === 'paid_nothing'
-          ? `${type === 'bill' ? 'Payment' : 'Receipt'} skipped ($0 recorded)`
-          : `${type === 'bill' ? 'Payment' : 'Receipt'} recorded`;
-      success(message);
-      dispatch('closed');
+          ? success(`${type === 'bill' ? 'Payment' : 'Receipt'} skipped ($0 recorded)`)
+          : success(
+              `${type === 'bill' ? 'Payment' : 'Receipt'} recorded`,
+              undefined,
+              onUndo ? { label: 'Undo', run: onUndo } : undefined
+            );
+      dispatch('closed', { toastId });
       dispatch('close');
     } catch (err) {
       formError = err instanceof Error ? err.message : 'Failed to close';
@@ -240,7 +246,7 @@
       });
 
       success(`Partial payment recorded - ${formatCurrency(splitPaidAmount)}`);
-      dispatch('closed');
+      dispatch('closed', {});
       dispatch('close');
     } catch (err) {
       formError = err instanceof Error ? err.message : 'Failed to split occurrence';

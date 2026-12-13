@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 import EditCloseModal from './EditCloseModal.svelte';
 import { apiClient } from '$lib/api/client';
+import { success } from '../../stores/toast';
 import '@testing-library/jest-dom/vitest';
 
 vi.mock('$lib/api/client', () => ({
@@ -62,5 +63,35 @@ describe('Edit & Close', () => {
       )
     );
     expect(apiClient.post).not.toHaveBeenCalled();
+  });
+  it('offers Undo after a payment in full, but not after a skip it could not restore', async () => {
+    vi.clearAllMocks();
+    const onUndo = vi.fn();
+    const props = {
+      open: true,
+      month: '2025-04',
+      instanceId: 'bill',
+      occurrenceId: 'occ',
+      expectedAmount: 10000,
+      expectedDate: '2025-04-01',
+      itemName: 'Rent',
+      onUndo,
+    };
+    const first = render(EditCloseModal, { props });
+    await fireEvent.click(screen.getByRole('button', { name: 'Record payment $100.00' }));
+    await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+    const [message, , action] = vi.mocked(success).mock.calls[0];
+    expect(message).toBe('Payment recorded');
+    expect(action?.label).toBe('Undo');
+    action?.run();
+    expect(onUndo).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    vi.clearAllMocks();
+    render(EditCloseModal, { props });
+    await fireEvent.click(screen.getByLabelText(/^Skip this payment/));
+    await fireEvent.click(screen.getByRole('button', { name: 'Skip payment' }));
+    await waitFor(() => expect(success).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(success).mock.calls[0]).toEqual(['Payment skipped ($0 recorded)']);
   });
 });

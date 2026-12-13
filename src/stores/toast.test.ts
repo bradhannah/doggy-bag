@@ -142,6 +142,17 @@ describe('Toast Store', () => {
         success('Quick success', 1000);
         expect(get(toasts)[0].duration).toBe(1000);
       });
+
+      it('carries an action and stays longer so there is time to use it', () => {
+        const run = vi.fn();
+        success('Payment recorded', undefined, { label: 'Undo', run });
+        const [toast] = get(toasts);
+
+        expect(toast.action?.label).toBe('Undo');
+        expect(toast.duration).toBe(6000);
+        toast.action?.run();
+        expect(run).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe('error', () => {

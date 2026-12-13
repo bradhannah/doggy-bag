@@ -72,6 +72,46 @@ test('the summary sidebar stays below the sticky header when scrolled', async ({
   expect(sidebarBox!.y).toBeGreaterThanOrEqual(headerBox!.y + headerBox!.height - 1);
 });
 
+test('a long card name wraps instead of squeezing its balance button', async ({ page }) => {
+  // The card exists for this page only, so no other check sees it
+  await page.route('**/api/payment-sources', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    const sources = await response.json();
+    sources.push({
+      id: 'ui-long-card',
+      name: 'Rewards Credit Card',
+      type: 'credit_card',
+      is_active: true,
+      pay_off_monthly: true,
+    });
+    await route.fulfill({ response, json: sources });
+  });
+  await openBudget(page);
+
+  const row = page.locator('.balance-row').filter({ hasText: 'Rewards Credit Card' });
+  const button = row.getByRole('button', { name: 'Enter balance' });
+  await expect(button).toBeVisible();
+  // The button's words used to spill out of it, onto the Payoff badge beside the name
+  const spill = await button.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const text = range.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    return Math.max(box.left - text.left, text.right - box.right);
+  });
+  expect(spill).toBeLessThanOrEqual(0);
+
+  const badge = await row.getByText('Payoff', { exact: true }).boundingBox();
+  const box = await button.boundingBox();
+  expect(badge && box).toBeTruthy();
+  const apart =
+    badge!.x + badge!.width <= box!.x ||
+    badge!.y >= box!.y + box!.height ||
+    badge!.y + badge!.height <= box!.y;
+  expect(apart).toBe(true);
+});
+
 test('every navigation link is reachable in an 800×600 window', async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });
   await openBudget(page);
@@ -122,7 +162,7 @@ async function expectDialogAligned(page: Page) {
 
 test('record payment dialog controls share one height', async ({ page }) => {
   await openBudget(page);
-  await page.getByRole('button', { name: 'Record payment' }).first().click();
+  await page.getByRole('button', { name: /^Pay / }).first().click();
   await expectDialogAligned(page);
 });
 

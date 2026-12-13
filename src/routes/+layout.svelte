@@ -290,10 +290,10 @@
     --modal-width-sm: 400px;
 
     /* Content Max Widths */
-    --content-max-sm: 800px; /* Dashboard, Settings */
+    --content-max-sm: 800px; /* Settings */
     --content-max-md: 1200px; /* Manage Months */
     --content-max-lg: 1800px; /* Details View */
-    --content-max-setup: 900px; /* Entity Configuration */
+    --content-max-setup: 900px; /* Dashboard, Entity Configuration */
 
     /* Content Min Widths */
     --main-content-min: 600px; /* Minimum width for main content column in Details View */
@@ -353,7 +353,7 @@
     /* Budget ledger columns (label | expected | paid | actions), shared by every
        Budget row so amounts line up across categories, items and payments */
     --ledger-amount-width: 6rem;
-    --ledger-actions-width: 9.5rem;
+    --ledger-actions-width: var(--icon-button-size); /* one ⋮ per row */
 
     /* Section Gaps */
     --section-gap: 24px;

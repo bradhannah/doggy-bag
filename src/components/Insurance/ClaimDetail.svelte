@@ -14,11 +14,12 @@
     type SubmissionData,
   } from '../../stores/insurance-claims';
   import { activePlans } from '../../stores/insurance-plans';
+  import { saveToDownloads } from '../../stores/claim-documents';
   import { success, error as showError } from '../../stores/toast';
   import { isTauri } from '../../stores/settings';
   import { createEventDispatcher } from 'svelte';
   import SubmissionCard from './SubmissionCard.svelte';
-  import DocumentUpload from './DocumentUpload.svelte';
+  import ClaimDocuments from './ClaimDocuments.svelte';
   import ConfirmDialog from '../shared/ConfirmDialog.svelte';
   import AmountInput from '../shared/AmountInput.svelte';
   import {
@@ -34,13 +35,21 @@
     planName,
     remainingToClaim,
   } from '$lib/insurance/claim-progress';
+  import { documentToSend } from '$lib/insurance/documents';
 
   export let claim: InsuranceClaim;
   export let onEdit: () => void = () => {};
   export let onClose: () => void = () => {};
   export let highlightSubmissionId: string | null = null;
+  /** The document the viewer beside the claim is showing, if any */
+  export let openDocumentId: string | null = null;
 
-  const dispatch = createEventDispatcher<{ deleted: void; updated: void; convert: void }>();
+  const dispatch = createEventDispatcher<{
+    deleted: void;
+    updated: void;
+    convert: void;
+    viewDocument: string;
+  }>();
 
   let showNewSubmissionForm = false;
   let newSubmissionPlanId = '';
@@ -52,6 +61,8 @@
   $: money = getClaimMoney(claim);
   $: next = getNextStep(claim);
   $: nextPortalUrl = next?.kind === 'submit' ? next.submission.plan_snapshot.portal_url : undefined;
+  // What the next submission needs attached, when the claim has it
+  $: toSend = documentToSend(claim, next);
   $: hasActivePlans = $activePlans.length > 0;
   // The Budget counts the bill as paid once anything has been submitted (you can't claim
   // a bill you haven't paid), so the tile shows the same
@@ -172,7 +183,7 @@
   }
 </script>
 
-<div class="claim-detail">
+<div class="claim-detail" class:compact={openDocumentId !== null}>
   <header class="detail-header">
     <div class="header-row">
       <div class="header-title">
@@ -253,6 +264,42 @@
               ? `Include ${planName(claim.submissions[next.index - 1])}'s explanation of benefits (EOB).`
               : 'Include the receipt from the clinic.'}
           </span>
+          {#if toSend || nextPortalUrl}
+            <span class="next-links">
+              {#if toSend}
+                <button
+                  class="next-link"
+                  on:click={() => toSend && saveToDownloads(claim.id, [toSend.document])}
+                  title="Save a copy of {toSend.document.original_filename} in Downloads"
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M12 3v12m0 0l-5-5m5 5l5-5M4 21h16"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  Download {toSend.name}
+                </button>
+              {/if}
+              {#if nextPortalUrl}
+                <button class="next-link" on:click={() => openPortal(nextPortalUrl)}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                    <path
+                      d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6M15 3h6v6M10 14L21 3"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  Open {planName(next.submission)} portal
+                </button>
+              {/if}
+            </span>
+          {/if}
         {:else if next.kind === 'receive'}
           <span class="next-title">
             Waiting for {formatCurrency(next.amount)} from {planName(next.submission)}
@@ -275,11 +322,6 @@
           <button class="btn btn-primary" on:click={markNextSubmitted} disabled={busy}>
             Mark submitted
           </button>
-          {#if nextPortalUrl}
-            <button class="btn btn-sm btn-link" on:click={() => openPortal(nextPortalUrl)}>
-              Open {planName(next.submission)} portal ↗
-            </button>
-          {/if}
         {:else if next.kind === 'receive'}
           <button class="btn btn-primary" on:click={markNextReceived} disabled={busy}>
             Mark received
@@ -297,7 +339,7 @@
     </section>
   {/if}
 
-  <section class="money" aria-label="Money">
+  <section class="money" class:expected={claim.is_expected} aria-label="Money">
     {#if claim.is_expected}
       <div class="money-cell">
         <span class="money-label">Estimated cost</span>
@@ -414,11 +456,12 @@
     </section>
   {/if}
 
-  <DocumentUpload
-    claimId={claim.id}
-    documents={claim.documents}
+  <ClaimDocuments
+    {claim}
+    {openDocumentId}
     on:uploaded={refresh}
     on:deleted={refresh}
+    on:view={(event) => dispatch('viewDocument', event.detail)}
   />
 </div>
 
@@ -531,6 +574,32 @@
     color: var(--text-secondary);
   }
 
+  /* What to take along: the document to attach and where to send it */
+  .next-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    margin-top: var(--space-1);
+  }
+
+  .next-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .next-link:hover {
+    text-decoration: underline;
+  }
+
   .next-actions {
     display: flex;
     flex-direction: column;
@@ -540,12 +609,17 @@
 
   .money {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(6.5rem, 1fr));
     gap: 1px;
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
     background: var(--border-default);
     overflow: hidden;
+  }
+
+  /* Beside an open document the claim is narrow: two tiles a row, so nothing wraps */
+  .compact .money:not(.expected) {
+    grid-template-columns: 1fr 1fr;
   }
 
   .money-cell {

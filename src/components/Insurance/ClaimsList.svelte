@@ -19,8 +19,8 @@
     getClaimHeadline,
     getClaimMoney,
     getPlanTasks,
+    listDate,
     planName,
-    shortDate,
     type PlanTask,
   } from '$lib/insurance/claim-progress';
 
@@ -116,31 +116,38 @@
       : `#${claim.claim_number} ${claim.category_name}`;
   }
 
+  // Every row's second line starts with the service date, then who it was for.
+  // These give what follows the date, each part led by its separator.
+  const afterDate = (parts: (string | undefined)[]) =>
+    parts
+      .filter(Boolean)
+      .map((part) => ` · ${part}`)
+      .join('');
+
   function taskMeta(task: PlanTask): string {
-    const plan = planName(task.submission);
+    const { submission } = task;
+    let state = '';
     if (task.stage === 'needs_amount') {
-      const verb = task.submission.status === 'paid' ? 'received' : 'approved';
-      const decided = task.submission.date_resolved;
-      return `${plan} · ${verb}${decided ? ` ${shortDate(decided)}` : ''}, no amount`;
+      const verb = submission.status === 'paid' ? 'received' : 'approved';
+      const decided = submission.date_resolved;
+      state = `${verb}${decided ? ` ${listDate(decided)}` : ''}, no amount`;
+    } else if (task.stage === 'submitted' && submission.date_submitted) {
+      state = `submitted ${listDate(submission.date_submitted)}`;
+    } else if (task.stage === 'awaiting_payment' && submission.date_resolved) {
+      state = `approved ${listDate(submission.date_resolved)}`;
     }
-    if (task.stage === 'to_submit') return `${shortDate(task.claim.service_date)} · ${plan}`;
-    if (task.stage === 'submitted') {
-      const sent = task.submission.date_submitted;
-      return sent ? `${plan} · submitted ${shortDate(sent)}` : plan;
-    }
-    const decided = task.submission.date_resolved;
-    return decided ? `${plan} · approved ${shortDate(decided)}` : plan;
+    return afterDate([task.claim.family_member_name, planName(submission), state]);
   }
 
   function claimMeta(claim: InsuranceClaim): string {
-    const parts = [shortDate(claim.service_date), claim.provider_name ?? claim.family_member_name];
+    const parts = [claim.family_member_name, claim.provider_name];
     if (claim.is_expected && claim.expected_reimbursement) {
       parts.push(`est. ${formatCurrency(claim.expected_reimbursement)} back`);
     } else if (claim.status === 'closed') {
       const received = getClaimMoney(claim).received;
       parts.push(received > 0 ? `received ${formatCurrency(received)}` : 'nothing received');
     }
-    return parts.filter(Boolean).join(' · ');
+    return afterDate(parts);
   }
 
   function openTask(task: PlanTask) {
@@ -257,7 +264,11 @@
                     <span aria-hidden="true">{categoryIcon(task.claim.category_id)}</span>
                     {claimTitle(task.claim)}
                   </span>
-                  <span class="row-meta">{taskMeta(task)}</span>
+                  <span class="row-meta">
+                    <span class="row-date" title="Service date"
+                      >{listDate(task.claim.service_date)}</span
+                    >{taskMeta(task)}
+                  </span>
                 </button>
                 <span class="row-amount" class:muted={task.stage === 'needs_amount'}>
                   {task.stage === 'needs_amount' ? '—' : formatCurrency(task.amount)}
@@ -323,7 +334,13 @@
                     <span aria-hidden="true">{categoryIcon(claim.category_id)}</span>
                     {claimTitle(claim)}
                   </span>
-                  <span class="row-meta">{claimMeta(claim)}</span>
+                  <span class="row-meta">
+                    <span
+                      class="row-date"
+                      title={claim.is_expected ? 'Appointment date' : 'Service date'}
+                      >{listDate(claim.service_date)}</span
+                    >{claimMeta(claim)}
+                  </span>
                 </button>
                 <span class="row-amount">{formatCurrency(getClaimMoney(claim).cost)}</span>
               </div>
@@ -345,7 +362,13 @@
                 <span aria-hidden="true">{categoryIcon(claim.category_id)}</span>
                 {claimTitle(claim)}
               </span>
-              <span class="row-meta">{claimMeta(claim)}</span>
+              <span class="row-meta">
+                <span
+                  class="row-date"
+                  title={claim.is_expected ? 'Appointment date' : 'Service date'}
+                  >{listDate(claim.service_date)}</span
+                >{claimMeta(claim)}
+              </span>
             </button>
             {#if tab === 'all'}
               <span
@@ -572,6 +595,12 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* The service date leads the line and stands out from the rest of it */
+  .row-date {
+    font-weight: 600;
+    color: var(--text-primary);
   }
 
   .row-amount {
