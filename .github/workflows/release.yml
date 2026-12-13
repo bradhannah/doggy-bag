@@ -23,29 +23,9 @@ env:
   RUST_BACKTRACE: short
 
 jobs:
-  create-release:
-    name: Create GitHub Release
-    runs-on: ubuntu-latest
-    outputs:
-      release_id: ${{ steps.create_release.outputs.id }}
-      upload_url: ${{ steps.create_release.outputs.upload_url }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Create Release
-        id: create_release
-        uses: softprops/action-gh-release@v1
-        with:
-          draft: true
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
   build-macos:
-    name: Build macOS (ARM64)
+    name: Build and Publish macOS (ARM64)
     runs-on: macos-latest
-    needs: create-release
     outputs:
       sha256: ${{ steps.sha256.outputs.sha256 }}
     steps:
@@ -113,29 +93,25 @@ jobs:
           echo "sha256=$SHA256" >> $GITHUB_OUTPUT
           echo "SHA256: $SHA256"
 
-      - name: Upload DMG to Release
-        uses: softprops/action-gh-release@v1
-        with:
-          files: DoggyBag_${{ github.ref_name }}_aarch64.dmg
+      # One release per tag. gh keeps the release a draft while the DMG uploads and
+      # publishes it afterwards, so nobody sees a release without its DMG, and it
+      # deletes that draft again if the upload fails. A run for a tag that is already
+      # published stops here instead of replacing the DMG behind the Homebrew cask.
+      - name: Publish GitHub Release with the DMG
+        run: |
+          gh release create "$TAG" "DoggyBag_${TAG}_aarch64.dmg" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --generate-notes \
+            --verify-tag
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  publish-release:
-    name: Publish Release
-    runs-on: ubuntu-latest
-    needs: [create-release, build-macos]
-    steps:
-      - name: Publish Release
-        uses: softprops/action-gh-release@v1
-        with:
-          draft: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
 
   update-homebrew:
     name: Update Homebrew Cask
     runs-on: ubuntu-latest
-    needs: [publish-release, build-macos]
+    needs: build-macos
     steps:
       - name: Extract version
         id: version

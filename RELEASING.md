@@ -22,8 +22,10 @@ Doggy Bag uses semantic versioning (`MAJOR.MINOR.PATCH`):
 
 2. Update version numbers in:
    - `package.json` - `"version": "X.Y.Z"`
+   - `api/package.json` - `"version": "X.Y.Z"`
    - `src-tauri/Cargo.toml` - `version = "X.Y.Z"`
    - `src-tauri/tauri.conf.json` - `"version": "X.Y.Z"`
+   - `src-tauri/Cargo.lock` - the `version` line under `name = "doggybag"`
 
 3. Update `CHANGELOG.md` with release notes
 
@@ -44,11 +46,11 @@ Doggy Bag uses semantic versioning (`MAJOR.MINOR.PATCH`):
    ```
 
 2. The GitHub Actions `release.yml` workflow will automatically:
-   - Create a draft GitHub Release
    - Build the macOS ARM64 app
    - Apply ad-hoc code signing
-   - Create and attach the DMG
-   - Publish the release
+   - Create the DMG
+   - Publish one GitHub Release with generated notes and the DMG attached
+   - Ask the Homebrew tap to update its cask
 
 3. Monitor the workflow in GitHub Actions
 
