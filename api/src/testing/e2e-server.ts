@@ -9,7 +9,8 @@ const root = resolve(import.meta.dirname, '../../..');
 const directory = await mkdtemp(join(tmpdir(), 'doggybag-e2e-'));
 const backend = spawn(process.execPath, [join(root, 'api/server.ts')], {
   cwd: directory,
-  env: { ...process.env, DATA_DIR: '' },
+  // Documents "downloaded" in a test land in the disposable folder, not in ~/Downloads
+  env: { ...process.env, DATA_DIR: '', DOWNLOADS_DIR: join(directory, 'downloads') },
   stdio: 'inherit',
 });
 const frontend = spawn(process.execPath, [join(root, 'node_modules/vite/bin/vite.js'), 'dev'], {

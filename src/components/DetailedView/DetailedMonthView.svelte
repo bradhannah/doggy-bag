@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, tick, afterUpdate } from 'svelte';
+  import { onMount, onDestroy, afterUpdate } from 'svelte';
   import {
     detailedMonth,
     detailedMonthData,
@@ -43,15 +43,20 @@
 
   export let month: string;
 
-  // AdHocForm state (for Quick Add from sidebar)
+  // AdHocForm state (Add bill / Add income at the top of each panel)
   let showAdHocForm = false;
   let adHocFormType: 'bill' | 'income' = 'bill';
 
-  // Scroll position preservation
-  let savedScrollY: number | null = null;
-  let restoreScrollAfterLoad = false;
-  let isRefreshing = false; // Track if we're doing a soft refresh vs initial load
   let pendingFilterCheck = false; // Auto-clear stale filter after refresh when no matches remain
+
+  // Rows changed in this visit keep their place until the next payment is saved from a
+  // dialog. Otherwise a paid row sinks to the end of its category or vanishes (Hide
+  // completed), a finished category jumps to Completed, and another row's button slides
+  // under the pointer.
+  let heldItemIds = new Set<string>();
+  // By category id: how the category was laid out before one of its rows changed
+  type HeldSection = { wasComplete: boolean; order: string[] };
+  let heldSections = new Map<string, HeldSection>();
 
   let filterQuery = '';
   let isFilterOpen = false;
@@ -97,9 +102,17 @@
 
   // Reload when month changes
   $: if (month) {
+    releaseHeldRows();
     detailedMonth.loadMonth(month);
     monthsStore.loadMonth(month);
   }
+
+  // Turning Hide completed on or off is a request to lay the list out again
+  $: layOutAgain($hidePaidItems);
+
+  // A reload of the month already on screen updates the list in place. Swapping it for a
+  // spinner loses the click that lands meanwhile and rebuilds Find with the cursor in it.
+  $: listOnScreen = $monthExists && $detailedMonthData?.month === month;
 
   $: if (!scopeInitialized) {
     scopeCategories = $filterScope.categories;
@@ -137,25 +150,91 @@
     }
   }
 
+  type SectionLike = { category: { id: string }; items: { id: string; is_closed: boolean }[] };
+
   // Empty categories are available for planning, not completed work.
   // Use is_closed because that indicates the user has marked the item as done
-  function isSectionComplete(section: { items: { is_closed: boolean }[] }): boolean {
+  function allItemsClosed(section: SectionLike): boolean {
     return section.items.length > 0 && section.items.every((item) => item.is_closed);
   }
 
-  // Helper: count closed items in a section
-  function countClosedItems(section: { items: { is_closed: boolean }[] }): number {
-    return section.items.filter((item) => item.is_closed).length;
+  // A category with a held row stays in the group it was in before the row changed
+  function isSectionComplete(section: SectionLike, held: Map<string, HeldSection>): boolean {
+    return held.get(section.category.id)?.wasComplete ?? allItemsClosed(section);
+  }
+
+  // Held rows stay visible even when completed items are hidden
+  function isItemHidden(item: { id: string; is_closed: boolean }, held: Set<string>): boolean {
+    return item.is_closed && !held.has(item.id);
+  }
+
+  // The server lists open items before paid ones. A category with a held row keeps the
+  // order it had on screen; anything new goes after.
+  function keepHeldOrder<T extends SectionLike>(
+    sections: T[],
+    held: Map<string, HeldSection>
+  ): T[] {
+    if (held.size === 0) return sections;
+    return sections.map((section) => {
+      const order = held.get(section.category.id)?.order;
+      if (!order) return section;
+      const rank = (id: string) => {
+        const index = order.indexOf(id);
+        return index === -1 ? order.length : index;
+      };
+      const items = [...section.items].sort((a, b) => rank(a.id) - rank(b.id));
+      return { ...section, items };
+    });
   }
 
   // Sort sections: incomplete first, complete/empty last
-  function sortSections<T extends { items: { is_closed: boolean }[] }>(sections: T[]): T[] {
+  function sortSections<T extends SectionLike>(sections: T[], held: Map<string, HeldSection>): T[] {
     return [...sections].sort((a, b) => {
-      const aComplete = isSectionComplete(a);
-      const bComplete = isSectionComplete(b);
+      const aComplete = isSectionComplete(a, held);
+      const bComplete = isSectionComplete(b, held);
       if (aComplete === bComplete) return 0;
       return aComplete ? 1 : -1;
     });
+  }
+
+  function releaseHeldRows() {
+    if (heldItemIds.size > 0) heldItemIds = new Set();
+    if (heldSections.size > 0) heldSections = new Map();
+  }
+
+  // Given the setting it follows only so that it runs again when the setting changes
+  function layOutAgain(_hideCompleted: boolean) {
+    releaseHeldRows();
+  }
+
+  // A row's payment, date or plan changed. Saving from a dialog lets earlier rows go at
+  // that moment: the pointer is on the dialog, so the list can settle without a button
+  // moving under it. Changes made straight in the row never move anything.
+  function handleRowChanged(event: CustomEvent<{ itemId?: string; fromDialog?: boolean } | null>) {
+    const { itemId, fromDialog } = event.detail ?? {};
+    if (itemId) {
+      if (fromDialog) releaseHeldRows();
+      const data = $detailedMonthData;
+      const section = data
+        ? [...data.billSections, ...data.incomeSections].find((s) =>
+            s.items.some((item) => item.id === itemId)
+          )
+        : undefined;
+      heldItemIds = new Set([...heldItemIds, itemId]);
+      if (section && !heldSections.has(section.category.id)) {
+        heldSections = new Map<string, HeldSection>([
+          ...heldSections,
+          [
+            section.category.id,
+            {
+              wasComplete: allItemsClosed(section),
+              order: section.items.map((item) => item.id),
+            },
+          ],
+        ]);
+      }
+    }
+    refreshData();
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
@@ -170,9 +249,11 @@
   }
 
   // Sorted sections (complete/empty at bottom)
-  $: sortedBillSections = $detailedMonthData ? sortSections($detailedMonthData.billSections) : [];
+  $: sortedBillSections = $detailedMonthData
+    ? sortSections(keepHeldOrder($detailedMonthData.billSections, heldSections), heldSections)
+    : [];
   $: sortedIncomeSections = $detailedMonthData
-    ? sortSections($detailedMonthData.incomeSections)
+    ? sortSections(keepHeldOrder($detailedMonthData.incomeSections, heldSections), heldSections)
     : [];
 
   // Calculate total items for empty state checks
@@ -190,18 +271,26 @@
   );
 
   // Separate active vs completed sections (always sorted: active first, completed last)
-  $: activeBillSections = sortedBillSections.filter((s) => !isSectionComplete(s));
-  $: completedBillSections = sortedBillSections.filter((s) => isSectionComplete(s));
-  $: activeIncomeSections = sortedIncomeSections.filter((s) => !isSectionComplete(s));
-  $: completedIncomeSections = sortedIncomeSections.filter((s) => isSectionComplete(s));
+  $: activeBillSections = sortedBillSections.filter((s) => !isSectionComplete(s, heldSections));
+  $: completedBillSections = sortedBillSections.filter((s) => isSectionComplete(s, heldSections));
+  $: activeIncomeSections = sortedIncomeSections.filter((s) => !isSectionComplete(s, heldSections));
+  $: completedIncomeSections = sortedIncomeSections.filter((s) =>
+    isSectionComplete(s, heldSections)
+  );
 
   // Calculate hidden counts for each active section (when toggle is on, this shows "X hidden" in header)
   // Map from section category id to hidden count
   $: billHiddenCounts = new Map(
-    activeBillSections.map((s) => [s.category.id, $hidePaidItems ? countClosedItems(s) : 0])
+    activeBillSections.map((s) => [
+      s.category.id,
+      $hidePaidItems ? s.items.filter((item) => isItemHidden(item, heldItemIds)).length : 0,
+    ])
   );
   $: incomeHiddenCounts = new Map(
-    activeIncomeSections.map((s) => [s.category.id, $hidePaidItems ? countClosedItems(s) : 0])
+    activeIncomeSections.map((s) => [
+      s.category.id,
+      $hidePaidItems ? s.items.filter((item) => isItemHidden(item, heldItemIds)).length : 0,
+    ])
   );
 
   // When toggle ON: filter closed items from active sections
@@ -214,7 +303,7 @@
     $hidePaidItems
       ? activeBillSections.map((section) => ({
           ...section,
-          items: section.items.filter((item) => !item.is_closed),
+          items: section.items.filter((item) => !isItemHidden(item, heldItemIds)),
         }))
       : activeBillSections
   ) as BillSection[];
@@ -223,7 +312,7 @@
     $hidePaidItems
       ? activeIncomeSections.map((section) => ({
           ...section,
-          items: section.items.filter((item) => !item.is_closed),
+          items: section.items.filter((item) => !isItemHidden(item, heldItemIds)),
         }))
       : activeIncomeSections
   ) as IncomeSection[];
@@ -314,6 +403,7 @@
     insuranceReimbursementMatchCount;
   $: filterHasQuery = filterQuery.trim().length > 0;
   $: hasMatches = totalMatchCount > 0;
+  $: showNoMatches = filterHasQuery && !hasMatches;
 
   // Exported so the month header's Find button can open the same filter as Cmd/Ctrl+F
   export function openFilter() {
@@ -328,10 +418,6 @@
   function closeFilter() {
     filterQuery = '';
     isFilterOpen = false;
-  }
-
-  function shouldShowNoMatches() {
-    return filterHasQuery && !hasMatches;
   }
 
   function handleFilterClear() {
@@ -372,27 +458,13 @@
     openFilter();
   }
 
-  // Refresh all data with scroll position preservation - exported for external use
+  // Reload the month's data; the list stays on screen and updates in place.
+  // Exported for the month header's Refresh button.
   export function refreshData() {
-    // Save current scroll position before refresh
-    savedScrollY = window.scrollY;
-    restoreScrollAfterLoad = true;
-    isRefreshing = true;
     pendingFilterCheck = true;
 
     detailedMonth.refresh();
     monthsStore.loadMonth(month);
-  }
-
-  /* eslint-disable svelte/infinite-reactive-loop -- scroll restoration intentionally clears flags after execution */
-  // Restore scroll position after data loads
-  $: if ($detailedMonthData && restoreScrollAfterLoad && savedScrollY !== null) {
-    restoreScrollPosition();
-  }
-
-  // Clear isRefreshing when loading completes
-  $: if (!$detailedMonthLoading && isRefreshing) {
-    isRefreshing = false;
   }
 
   // Auto-clear stale filter after refresh when last matched item was closed/changed.
@@ -406,23 +478,6 @@
       }
     }
   });
-
-  async function restoreScrollPosition() {
-    // Wait for Svelte DOM updates
-    await tick();
-
-    // Wait for browser to complete layout and paint (double RAF ensures all children painted)
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (savedScrollY !== null) {
-          window.scrollTo(0, savedScrollY);
-          savedScrollY = null;
-          restoreScrollAfterLoad = false;
-        }
-      });
-    });
-  }
-  /* eslint-enable svelte/infinite-reactive-loop */
 
   // Create month data
   let creating = false;
@@ -442,87 +497,8 @@
     }
   }
 
-  // Handle reopened event - scroll to the item's new location and highlight it
-  async function handleReopened(event: CustomEvent<{ id: string; type: 'bill' | 'income' }>) {
-    const { id, type } = event.detail;
-
-    // Wait for Svelte to update the DOM after the store update
-    await tick();
-
-    // Wait for browser layout/paint with double RAF
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        // Find the element by data attribute
-        const selector = type === 'bill' ? `[data-bill-id="${id}"]` : `[data-income-id="${id}"]`;
-        const element = document.querySelector(selector);
-
-        if (element) {
-          // Scroll the element into view (centered)
-          element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-
-          // Add highlight class for animation
-          element.classList.add('just-reopened');
-
-          // Remove the class after animation completes
-          element.addEventListener(
-            'animationend',
-            () => {
-              element.classList.remove('just-reopened');
-            },
-            { once: true }
-          );
-
-          // Fallback timeout in case animationend doesn't fire
-          setTimeout(() => {
-            element.classList.remove('just-reopened');
-          }, 2000);
-        }
-      });
-    });
-  }
-
-  // Handle closed event - scroll to the item's new location and highlight it
-  async function handleClosed(event: CustomEvent<{ id: string; type: 'bill' | 'income' }>) {
-    const { id, type } = event.detail;
-
-    // Wait for Svelte to update the DOM after the store update
-    await tick();
-
-    // Wait for browser layout/paint with double RAF
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        // Find the element by data attribute
-        const selector = type === 'bill' ? `[data-bill-id="${id}"]` : `[data-income-id="${id}"]`;
-        const element = document.querySelector(selector);
-
-        if (element) {
-          // Scroll the element into view (centered)
-          element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-
-          // Add highlight class for animation
-          element.classList.add('just-reopened');
-
-          // Remove the class after animation completes
-          element.addEventListener(
-            'animationend',
-            () => {
-              element.classList.remove('just-reopened');
-            },
-            { once: true }
-          );
-
-          // Fallback timeout in case animationend doesn't fire
-          setTimeout(() => {
-            element.classList.remove('just-reopened');
-          }, 2000);
-        }
-      });
-    });
-  }
-
-  // Handle Quick Add from sidebar
-  function handleOpenAdHocForm(event: CustomEvent<{ type: 'bill' | 'income' }>) {
-    adHocFormType = event.detail.type;
+  function openAdHocForm(type: 'bill' | 'income') {
+    adHocFormType = type;
     showAdHocForm = true;
   }
 
@@ -554,7 +530,7 @@
       </div>
     {/if}
 
-    {#if ($detailedMonthLoading || $monthlyLoading) && !isRefreshing}
+    {#if ($detailedMonthLoading || $monthlyLoading) && !listOnScreen}
       <div class="loading-state">
         <Spinner size={36} label="Loading detailed view..." />
       </div>
@@ -582,7 +558,6 @@
           {month}
           readOnly={$monthIsReadOnly}
           on:refresh={refreshData}
-          on:openAdHocForm={handleOpenAdHocForm}
         />
 
         <!-- Right: Main Content -->
@@ -614,7 +589,7 @@
             <TabBar tabs={BUDGET_TABS} active={$budgetTab} on:change={handleTabChange} />
           </div>
 
-          {#if shouldShowNoMatches()}
+          {#if showNoMatches}
             <div class="no-matches">
               <h3>No matches</h3>
               <p>Try a different search, or press Esc to clear.</p>
@@ -626,9 +601,31 @@
                 <!-- Bills Section -->
                 <section class="section bills-section">
                   <div class="section-header">
-                    <h2>Bills</h2>
-                    {#if totalBills > 0}
-                      <span class="section-status">{closedBills} of {totalBills} paid</span>
+                    <div class="section-title">
+                      <h2>Bills</h2>
+                      {#if totalBills > 0}
+                        <span class="section-status">{closedBills} of {totalBills} paid</span>
+                      {/if}
+                    </div>
+                    {#if !$monthIsReadOnly}
+                      <button
+                        class="btn btn-sm btn-secondary"
+                        on:click={() => openAdHocForm('bill')}
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.5"
+                          stroke-linecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 5v14M5 12h14" />
+                        </svg>
+                        Add bill
+                      </button>
                     {/if}
                   </div>
                   <div class="ledger-row ledger-column-labels" aria-hidden="true">
@@ -652,9 +649,7 @@
                       readOnly={$monthIsReadOnly}
                       hiddenCount={billHiddenCounts.get(section.category.id) ?? 0}
                       collapsed={false}
-                      on:refresh={refreshData}
-                      on:reopened={handleReopened}
-                      on:closed={handleClosed}
+                      on:refresh={handleRowChanged}
                     />
                   {/each}
 
@@ -684,10 +679,7 @@
                       readOnly={$monthIsReadOnly}
                       hiddenCount={0}
                       collapsed={false}
-                      isInsuranceSection={true}
-                      on:refresh={refreshData}
-                      on:reopened={handleReopened}
-                      on:closed={handleClosed}
+                      on:refresh={handleRowChanged}
                     />
                   {/if}
 
@@ -704,9 +696,7 @@
                         readOnly={$monthIsReadOnly}
                         hiddenCount={0}
                         collapsed={$hidePaidItems}
-                        on:refresh={refreshData}
-                        on:reopened={handleReopened}
-                        on:closed={handleClosed}
+                        on:refresh={handleRowChanged}
                       />
                     {/each}
                   {/if}
@@ -717,9 +707,33 @@
                 <!-- Income Section -->
                 <section class="section income-section">
                   <div class="section-header">
-                    <h2>Income</h2>
-                    {#if totalIncomes > 0}
-                      <span class="section-status">{closedIncomes} of {totalIncomes} received</span>
+                    <div class="section-title">
+                      <h2>Income</h2>
+                      {#if totalIncomes > 0}
+                        <span class="section-status"
+                          >{closedIncomes} of {totalIncomes} received</span
+                        >
+                      {/if}
+                    </div>
+                    {#if !$monthIsReadOnly}
+                      <button
+                        class="btn btn-sm btn-secondary"
+                        on:click={() => openAdHocForm('income')}
+                      >
+                        <svg
+                          width="14"
+                          height="14"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.5"
+                          stroke-linecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 5v14M5 12h14" />
+                        </svg>
+                        Add income
+                      </button>
                     {/if}
                   </div>
                   <div class="ledger-row ledger-column-labels" aria-hidden="true">
@@ -743,9 +757,7 @@
                       readOnly={$monthIsReadOnly}
                       hiddenCount={incomeHiddenCounts.get(section.category.id) ?? 0}
                       collapsed={false}
-                      on:refresh={refreshData}
-                      on:reopened={handleReopened}
-                      on:closed={handleClosed}
+                      on:refresh={handleRowChanged}
                     />
                   {/each}
 
@@ -775,10 +787,7 @@
                       readOnly={$monthIsReadOnly}
                       hiddenCount={0}
                       collapsed={false}
-                      isInsuranceSection={true}
-                      on:refresh={refreshData}
-                      on:reopened={handleReopened}
-                      on:closed={handleClosed}
+                      on:refresh={handleRowChanged}
                     />
                   {/if}
 
@@ -795,9 +804,7 @@
                         readOnly={$monthIsReadOnly}
                         hiddenCount={0}
                         collapsed={$hidePaidItems}
-                        on:refresh={refreshData}
-                        on:reopened={handleReopened}
-                        on:closed={handleClosed}
+                        on:refresh={handleRowChanged}
                       />
                     {/each}
                   {/if}
@@ -811,9 +818,31 @@
                 {#if $budgetTab === 'expenses' || $budgetTab === 'combined'}
                   <div class="alt-view-section">
                     <div class="alt-section-header">
-                      <h2>Bills</h2>
-                      {#if totalBills > 0}
-                        <span class="section-status">{closedBills} of {totalBills} paid</span>
+                      <div class="section-title">
+                        <h2>Bills</h2>
+                        {#if totalBills > 0}
+                          <span class="section-status">{closedBills} of {totalBills} paid</span>
+                        {/if}
+                      </div>
+                      {#if !$monthIsReadOnly}
+                        <button
+                          class="btn btn-sm btn-secondary"
+                          on:click={() => openAdHocForm('bill')}
+                        >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.5"
+                            stroke-linecap="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M12 5v14M5 12h14" />
+                          </svg>
+                          Add bill
+                        </button>
                       {/if}
                     </div>
                     <DataTableView
@@ -825,9 +854,7 @@
                       {month}
                       readOnly={$monthIsReadOnly}
                       hidePaidItems={$hidePaidItems}
-                      on:refresh={refreshData}
-                      on:reopened={handleReopened}
-                      on:closed={handleClosed}
+                      on:refresh={handleRowChanged}
                     />
                   </div>
                 {/if}
@@ -835,11 +862,33 @@
                 {#if $budgetTab === 'income' || $budgetTab === 'combined'}
                   <div class="alt-view-section">
                     <div class="alt-section-header">
-                      <h2>Income</h2>
-                      {#if totalIncomes > 0}
-                        <span class="section-status"
-                          >{closedIncomes} of {totalIncomes} received</span
+                      <div class="section-title">
+                        <h2>Income</h2>
+                        {#if totalIncomes > 0}
+                          <span class="section-status"
+                            >{closedIncomes} of {totalIncomes} received</span
+                          >
+                        {/if}
+                      </div>
+                      {#if !$monthIsReadOnly}
+                        <button
+                          class="btn btn-sm btn-secondary"
+                          on:click={() => openAdHocForm('income')}
                         >
+                          <svg
+                            width="14"
+                            height="14"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2.5"
+                            stroke-linecap="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M12 5v14M5 12h14" />
+                          </svg>
+                          Add income
+                        </button>
                       {/if}
                     </div>
                     <DataTableView
@@ -851,9 +900,7 @@
                       {month}
                       readOnly={$monthIsReadOnly}
                       hidePaidItems={$hidePaidItems}
-                      on:refresh={refreshData}
-                      on:reopened={handleReopened}
-                      on:closed={handleClosed}
+                      on:refresh={handleRowChanged}
                     />
                   </div>
                 {/if}
@@ -1003,10 +1050,19 @@
   .section-header {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
+    min-height: var(--control-height-sm);
     margin-bottom: var(--space-3);
     flex-wrap: wrap;
     gap: var(--space-4);
+  }
+
+  /* Panel name with its count beside it, as on the category rows below */
+  .section-title {
+    display: flex;
+    align-items: baseline;
+    gap: var(--space-3);
+    min-width: 0;
   }
 
   .section .ledger-column-labels {
@@ -1151,24 +1207,6 @@
     }
   }
 
-  /* Reopened item highlight animation */
-  :global(.bill-row-container.just-reopened),
-  :global(.income-row-container.just-reopened) {
-    animation: reopened-highlight 1.5s ease-out;
-  }
-
-  @keyframes reopened-highlight {
-    0% {
-      background: var(--accent-muted);
-      box-shadow: 0 0 0 2px var(--accent-border);
-      border-radius: 8px;
-    }
-    100% {
-      background: transparent;
-      box-shadow: none;
-    }
-  }
-
   /* Budget Tab Bar */
   .tab-bar-row {
     margin-bottom: var(--space-4);
@@ -1191,7 +1229,8 @@
   .alt-section-header {
     display: flex;
     justify-content: space-between;
-    align-items: baseline;
+    align-items: center;
+    min-height: var(--control-height-sm);
     margin-bottom: var(--space-3);
     flex-wrap: wrap;
     gap: var(--space-4);

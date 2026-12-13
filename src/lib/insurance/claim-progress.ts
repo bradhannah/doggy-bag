@@ -90,6 +90,19 @@ export function shortDate(date: string): string {
   });
 }
 
+/**
+ * A date in a list of claims: "Dec 3", with the year once it is not this year
+ * ("Jan 14, 2027"), because the list runs across years.
+ */
+export function listDate(date: string, thisYear: number = new Date().getFullYear()): string {
+  const [year, month, day] = date.substring(0, 10).split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    ...(year === thisYear ? {} : { year: 'numeric' }),
+  });
+}
+
 export function planName(submission: ClaimSubmission): string {
   return submission.plan_snapshot?.name ?? 'Insurance';
 }

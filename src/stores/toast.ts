@@ -4,11 +4,18 @@ import { writable } from 'svelte/store';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
+// One thing the user can do from the toast, e.g. Undo
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
 export interface Toast {
   id: string;
   message: string;
   type: ToastType;
   duration: number;
+  action?: ToastAction;
 }
 
 // Store for all active toasts
@@ -23,10 +30,13 @@ function generateId(): string {
 export function addToast(
   message: string,
   type: ToastType = 'info',
-  duration: number = 4000
+  duration: number = 4000,
+  action?: ToastAction
 ): string {
   const id = generateId();
-  const toast: Toast = { id, message, type, duration };
+  const toast: Toast = action
+    ? { id, message, type, duration, action }
+    : { id, message, type, duration };
 
   update((toasts) => [...toasts, toast]);
 
@@ -51,8 +61,9 @@ export function clearToasts(): void {
 }
 
 // Convenience functions
-export function success(message: string, duration?: number): string {
-  return addToast(message, 'success', duration);
+// A toast with an action stays longer, so there is time to reach it
+export function success(message: string, duration?: number, action?: ToastAction): string {
+  return addToast(message, 'success', duration ?? (action ? 6000 : undefined), action);
 }
 
 export function error(message: string, duration?: number): string {

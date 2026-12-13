@@ -615,6 +615,8 @@
   }
 
   .plan-role {
+    /* "· Secondary" moves to the next line whole, never leaving its dot behind */
+    white-space: nowrap;
     font-size: var(--font-size-2xs);
     font-weight: 500;
     letter-spacing: 0.06em;

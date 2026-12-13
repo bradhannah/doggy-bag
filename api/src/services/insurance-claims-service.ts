@@ -32,12 +32,24 @@ import type {
   DocumentType,
   ValidationResult,
 } from '../types';
-import { join } from 'path';
-import { mkdir, unlink } from 'fs/promises';
-import { existsSync } from 'fs';
+import { basename, extname, join } from 'path';
+import { copyFile, mkdir, unlink } from 'fs/promises';
+import { constants, existsSync } from 'fs';
 
 const STORAGE_PATH = 'data/entities/insurance-claims.json';
 const DOCUMENTS_DIR = 'data/documents/insurance/receipts';
+
+/**
+ * The name a document is saved or opened under outside the app: the name it was
+ * uploaded with, kept to a plain file name (uploads come from anywhere).
+ */
+function downloadName(document: ClaimDocument): string {
+  const name = basename(document.original_filename.replace(/\\/g, '/'))
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim();
+  return name && name !== '.' && name !== '..' ? name : document.filename;
+}
 
 export interface ClaimFilters {
   status?: ClaimStatus;
@@ -133,7 +145,12 @@ export interface InsuranceClaimsService {
   getDocument(
     claimId: string,
     documentId: string
-  ): Promise<{ path: string; mimeType: string } | null>;
+  ): Promise<{ path: string; mimeType: string; filename: string } | null>;
+  saveDocumentCopy(
+    claimId: string,
+    documentId: string,
+    directory: string
+  ): Promise<{ path: string; filename: string } | null>;
   deleteDocument(claimId: string, documentId: string): Promise<void>;
 
   // Submissions
@@ -756,7 +773,7 @@ export class InsuranceClaimsServiceImpl implements InsuranceClaimsService {
   public async getDocument(
     claimId: string,
     documentId: string
-  ): Promise<{ path: string; mimeType: string } | null> {
+  ): Promise<{ path: string; mimeType: string; filename: string } | null> {
     try {
       const claim = await this.getById(claimId);
       if (!claim) {
@@ -777,10 +794,40 @@ export class InsuranceClaimsServiceImpl implements InsuranceClaimsService {
       return {
         path: docPath,
         mimeType: document.mime_type,
+        filename: downloadName(document),
       };
     } catch (error) {
       console.error('[InsuranceClaimsService] Failed to get document:', error);
       return null;
+    }
+  }
+
+  /**
+   * Copy a document into a folder (the Downloads folder) under the name it was
+   * uploaded with. A file already there is never replaced: the copy gets " (1)",
+   * " (2)"... instead. Returns null when the claim or the document is gone.
+   */
+  public async saveDocumentCopy(
+    claimId: string,
+    documentId: string,
+    directory: string
+  ): Promise<{ path: string; filename: string } | null> {
+    const document = await this.getDocument(claimId, documentId);
+    if (!document) return null;
+
+    await mkdir(directory, { recursive: true });
+    const extension = extname(document.filename);
+    const stem = basename(document.filename, extension);
+    for (let copy = 0; ; copy++) {
+      const filename = copy === 0 ? document.filename : `${stem} (${copy})${extension}`;
+      const target = join(directory, filename);
+      try {
+        await copyFile(document.path, target, constants.COPYFILE_EXCL);
+        console.log('[InsuranceClaimsService] Saved a copy of a document:', target);
+        return { path: target, filename };
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      }
     }
   }
 

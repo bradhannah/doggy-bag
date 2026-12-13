@@ -2,9 +2,12 @@ import { test, expect, type APIRequestContext } from '@playwright/test';
 
 // An unfinished payment can be carried into the next month from the row menu,
 // even once the month is locked. The month is far from "now" so nothing else
-// generates it, and it is not the month the layout checks seed.
-const MONTH = '2031-03';
-const NEXT = '2031-04';
+// generates it, and it is not the month the layout checks seed. Specs share one
+// server, so it also stays clear of the insurance flow: this spec locks its month,
+// and both months are older than that flow's because a claim's unpaid reimbursement
+// is shown in the newest month that exists.
+const MONTH = '2029-03';
+const NEXT = '2029-04';
 
 async function seed(request: APIRequestContext) {
   const checking = await (
@@ -42,7 +45,7 @@ test('a locked month still offers "Move to next month" on an open payment', asyn
   await menu.getByRole('menuitem', { name: 'Move to next month…' }).click();
 
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('April 2031');
+  await expect(dialog).toContainText('April 2029');
   await dialog.getByRole('button', { name: 'Move', exact: true }).click();
 
   await expect(page.getByText('Travel reimbursement', { exact: true })).toHaveCount(0);

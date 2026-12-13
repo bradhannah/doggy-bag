@@ -20,6 +20,7 @@
   import ClaimsSummary from './ClaimsSummary.svelte';
   import ClaimsList from './ClaimsList.svelte';
   import ClaimDetail from './ClaimDetail.svelte';
+  import DocumentViewer from './DocumentViewer.svelte';
   import ClaimForm from './ClaimForm.svelte';
   import ExpectedExpenseForm from './ExpectedExpenseForm.svelte';
   import ConvertToClaimModal from './ConvertToClaimModal.svelte';
@@ -28,6 +29,8 @@
   // Page state
   let selectedClaim: InsuranceClaim | null = null;
   let highlightSubmissionId: string | null = null;
+  // The document shown beside the open claim, in the claims list's place
+  let viewingDocumentId: string | null = null;
   let showNewClaimDrawer = false;
   let showEditClaimDrawer = false;
   let showNewExpectedDrawer = false;
@@ -167,6 +170,15 @@
     selectedClaim = null;
   }
 
+  // The viewer closes with its claim, and when its document is deleted
+  $: if (
+    viewingDocumentId &&
+    !selectedClaim?.documents.some((document) => document.id === viewingDocumentId)
+  ) {
+    viewingDocumentId = null;
+  }
+  $: viewing = selectedClaim !== null && viewingDocumentId !== null;
+
   // Check if setup is needed
   $: needsSetup = $activePlans.length === 0 || $activeCategories.length === 0;
 </script>
@@ -174,8 +186,10 @@
 <div class="insurance-page">
   <PageHeader title="Insurance" subtitle="Claims, what each plan owes you, and what has arrived" />
 
-  <!-- Summary Cards -->
-  <ClaimsSummary />
+  <!-- Summary Cards: put away while a document is open, to give it the height -->
+  {#if !viewing}
+    <ClaimsSummary />
+  {/if}
 
   <!-- Setup Notice -->
   {#if needsSetup}
@@ -192,8 +206,8 @@
   {/if}
 
   <!-- Main Content -->
-  <div class="main-content" class:with-detail={selectedClaim}>
-    <!-- Claims List Panel -->
+  <div class="main-content" class:with-detail={selectedClaim} class:viewing>
+    <!-- Claims List Panel: kept while a document takes its place, so its tab and filters stay -->
     <div class="list-panel">
       <ClaimsList
         {selectedClaim}
@@ -205,6 +219,18 @@
       />
     </div>
 
+    <!-- A document of the open claim, read beside it -->
+    {#if selectedClaim && viewingDocumentId}
+      <div class="viewer-panel">
+        <DocumentViewer
+          claim={selectedClaim}
+          documentId={viewingDocumentId}
+          on:select={(event) => (viewingDocumentId = event.detail)}
+          on:close={() => (viewingDocumentId = null)}
+        />
+      </div>
+    {/if}
+
     <!-- Detail Panel (shown when a claim is selected) -->
     {#if selectedClaim}
       <div class="detail-panel">
@@ -214,9 +240,11 @@
             onEdit={handleEditClaim}
             onClose={closeDetail}
             {highlightSubmissionId}
+            openDocumentId={viewingDocumentId}
             on:deleted={handleClaimDeleted}
             on:updated={handleClaimUpdated}
             on:convert={handleConvertClaim}
+            on:viewDocument={(event) => (viewingDocumentId = event.detail)}
           />
         </div>
       </div>
@@ -339,6 +367,23 @@
     grid-template-columns: minmax(0, 26rem) minmax(0, 1fr);
   }
 
+  /* A document takes the list's place and most of the room; the claim keeps a working width */
+  .main-content.viewing {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 30rem);
+  }
+
+  .main-content.viewing .list-panel {
+    display: none;
+  }
+
+  .viewer-panel {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    min-height: 0;
+  }
+
   .list-panel {
     background: var(--bg-surface);
     border: 1px solid var(--border-default);
@@ -371,6 +416,19 @@
     }
 
     .main-content.with-detail .list-panel {
+      display: none;
+    }
+  }
+
+  /* Without room for a readable page beside the claim, the document has the page
+     to itself until it is closed. A media query, because a container query's
+     container can take over position: fixed for the dialogs inside it. */
+  @media (max-width: 1280px) {
+    .main-content.viewing {
+      grid-template-columns: 1fr;
+    }
+
+    .main-content.viewing .detail-panel {
       display: none;
     }
   }

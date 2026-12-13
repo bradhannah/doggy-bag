@@ -7,7 +7,6 @@
     Occurrence,
   } from '../../stores/detailed-month';
   import OccurrenceCard from './OccurrenceCard.svelte';
-  import AdHocForm from './AdHocForm.svelte';
   import { formatCurrency } from '$lib/utils/format';
   import { hexToRgba } from '$lib/utils/color';
 
@@ -17,13 +16,9 @@
   export let readOnly: boolean = false;
   export let hiddenCount: number = 0; // Number of hidden closed items (for partial categories)
   export let collapsed: boolean = false; // Show collapsed single-line view (for completed categories)
-  export let isInsuranceSection: boolean = false; // True for insurance sections (hides ad-hoc button)
   export let variant: 'card' | 'flat' = 'card'; // 'flat' = Table view: items collapse to one line
 
-  const dispatch = createEventDispatcher();
-
-  // Ad-hoc form state
-  let showAdHocForm = false;
+  const dispatch = createEventDispatcher<{ refresh: { itemId: string; fromDialog: boolean } }>();
 
   // Count total occurrences and closed occurrences for stats
   function countOccurrences(items: (BillInstanceDetailed | IncomeInstanceDetailed)[]): {
@@ -59,17 +54,8 @@
 
   $: headerBgColor = hexToRgba(section.category.color, 0.08);
 
-  function handleRefresh() {
-    dispatch('refresh');
-  }
-
-  function openAdHocForm() {
-    showAdHocForm = true;
-  }
-
-  function handleAdHocCreated() {
-    showAdHocForm = false;
-    dispatch('refresh');
+  function handleRefresh(event: CustomEvent<{ itemId: string; fromDialog: boolean }>) {
+    dispatch('refresh', event.detail);
   }
 </script>
 
@@ -101,30 +87,7 @@
     <span class="ledger-amount subtotal" class:amber={showAmber} data-col="paid">
       {section.subtotal.actual > 0 ? formatCurrency(section.subtotal.actual) : '—'}
     </span>
-    <div class="ledger-actions">
-      {#if !isInsuranceSection}
-        <button
-          class="icon-btn bordered"
-          on:click={openAdHocForm}
-          aria-label="Add ad-hoc {type === 'bills' ? 'bill' : 'income'} to {section.category.name}"
-          title="Add ad-hoc {type === 'bills' ? 'bill' : 'income'}"
-          disabled={readOnly}
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2.5"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <path d="M12 5v14M5 12h14" />
-          </svg>
-        </button>
-      {/if}
-    </div>
+    <span></span>
   </div>
 
   {#if !collapsed}
@@ -144,16 +107,6 @@
     </div>
   {/if}
 </div>
-
-<!-- Ad-hoc Form Drawer -->
-<AdHocForm
-  bind:open={showAdHocForm}
-  {month}
-  type={type === 'bills' ? 'bill' : 'income'}
-  defaultCategoryId={section.category.id}
-  on:created={handleAdHocCreated}
-  on:close={() => (showAdHocForm = false)}
-/>
 
 <style>
   .category-section {

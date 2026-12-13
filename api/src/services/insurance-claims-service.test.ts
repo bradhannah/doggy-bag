@@ -9,7 +9,7 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll } from 'bun:test';
 import { InsuranceClaimsServiceImpl } from './insurance-claims-service';
 import { StorageServiceImpl } from './storage';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type {
@@ -1219,6 +1219,87 @@ describe('InsuranceClaimsService', () => {
       updated = await service.getById(claim.id);
       expect(updated!.submissions[2].status).toBe('draft');
       expect(updated!.submissions[2].amount_claimed).toBe(1000);
+    });
+  });
+
+  // ============================================================================
+  // Documents
+  // ============================================================================
+
+  describe('Saving a copy of a document', () => {
+    const pdf = (name: string, body = 'PDF') => new File([body], name, { type: 'application/pdf' });
+
+    async function claimWithDocument(file: File) {
+      const claim = await service.create({
+        family_member_id: 'fm-john-001',
+        category_id: 'ic-dental-001',
+        service_date: '2025-06-15',
+        total_amount: 15000,
+      });
+      const document = await service.addDocument(claim.id, file, 'receipt');
+      return { claim, document };
+    }
+
+    test('copies it under the name it was uploaded with', async () => {
+      const downloads = join(testDir, 'downloads-a');
+      const { claim, document } = await claimWithDocument(pdf('clinic receipt.pdf', 'RECEIPT'));
+
+      const saved = await service.saveDocumentCopy(claim.id, document.id, downloads);
+
+      expect(saved).toEqual({
+        path: join(downloads, 'clinic receipt.pdf'),
+        filename: 'clinic receipt.pdf',
+      });
+      expect(await readFile(saved!.path, 'utf8')).toBe('RECEIPT');
+      // The stored document is untouched
+      expect(await service.getDocument(claim.id, document.id)).toMatchObject({
+        mimeType: 'application/pdf',
+        filename: 'clinic receipt.pdf',
+      });
+    });
+
+    test('never replaces a file that is already there', async () => {
+      const downloads = join(testDir, 'downloads-b');
+      await mkdir(downloads, { recursive: true });
+      await writeFile(join(downloads, 'receipt.pdf'), 'SOMETHING ELSE');
+      const { claim, document } = await claimWithDocument(pdf('receipt.pdf', 'RECEIPT'));
+
+      const first = await service.saveDocumentCopy(claim.id, document.id, downloads);
+      const second = await service.saveDocumentCopy(claim.id, document.id, downloads);
+
+      expect(first!.filename).toBe('receipt (1).pdf');
+      expect(second!.filename).toBe('receipt (2).pdf');
+      expect(await readFile(join(downloads, 'receipt.pdf'), 'utf8')).toBe('SOMETHING ELSE');
+      expect((await readdir(downloads)).sort()).toEqual([
+        'receipt (1).pdf',
+        'receipt (2).pdf',
+        'receipt.pdf',
+      ]);
+    });
+
+    test('keeps an odd upload name inside the folder', async () => {
+      const downloads = join(testDir, 'downloads-c');
+      const traversal = await claimWithDocument(pdf('../../outside.pdf'));
+      const windows = await claimWithDocument(pdf('C:\\Users\\me\\scan.pdf'));
+
+      const a = await service.saveDocumentCopy(
+        traversal.claim.id,
+        traversal.document.id,
+        downloads
+      );
+      const b = await service.saveDocumentCopy(windows.claim.id, windows.document.id, downloads);
+
+      expect(a!.path).toBe(join(downloads, 'outside.pdf'));
+      expect(b!.path).toBe(join(downloads, 'scan.pdf'));
+      expect((await readdir(downloads)).sort()).toEqual(['outside.pdf', 'scan.pdf']);
+    });
+
+    test('reports a missing document instead of saving anything', async () => {
+      const downloads = join(testDir, 'downloads-d');
+      const { claim } = await claimWithDocument(pdf('receipt.pdf'));
+
+      expect(await service.saveDocumentCopy(claim.id, 'no-such-document', downloads)).toBeNull();
+      expect(await service.saveDocumentCopy('no-such-claim', 'x', downloads)).toBeNull();
     });
   });
 

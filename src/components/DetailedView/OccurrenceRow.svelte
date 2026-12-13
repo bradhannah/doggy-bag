@@ -7,15 +7,16 @@
    * - The expected_amount becomes the paid amount when closed
    * - No separate payments array
    */
-  import { createEventDispatcher, onMount, onDestroy, tick } from 'svelte';
+  import { createEventDispatcher, onDestroy, tick } from 'svelte';
   import { goto } from '$app/navigation';
   import type { Occurrence } from '../../stores/detailed-month';
   import { apiClient } from '../../lib/api/client';
-  import { success, error as showError } from '../../stores/toast';
+  import { success, error as showError, removeToast } from '../../stores/toast';
   import EditCloseModal from './EditCloseModal.svelte';
   import ConfirmDialog from '../shared/ConfirmDialog.svelte';
   import CopyMoveModal from './CopyMoveModal.svelte';
-  import { formatCurrency, getTodayDateString } from '$lib/utils/format';
+  import RowMenu from '../shared/RowMenu.svelte';
+  import { formatCurrency, getTodayDateString, parseLocalDate } from '$lib/utils/format';
   import { paymentSources } from '../../stores/payment-sources';
   import { getInsuranceLineDisplay } from '$lib/insurance/budget-line-status';
   import { updateSubmission } from '../../stores/insurance-claims';
@@ -38,7 +39,8 @@
   // Check if this is a clickable insurance occurrence (has claim linking at occurrence level)
   $: isClickableInsuranceOccurrence = isVirtualInsurance && occurrence.claim_id;
 
-  const dispatch = createEventDispatcher();
+  // fromDialog: the change was saved from a dialog, so the pointer is not on the list
+  const dispatch = createEventDispatcher<{ updated: { fromDialog: boolean } }>();
 
   let saving = false;
 
@@ -53,14 +55,7 @@
   let showEditCloseModal = false;
   let editMode: 'record' | 'plan' = 'record';
   let showCopyMoveModal = false;
-  let showOverflowMenu = false;
-  let overflowMenuRef: HTMLDivElement | null = null;
-  let overflowBtnRef: HTMLButtonElement | null = null;
-  let menuStyle = '';
-
-  // Menus open below the button unless that would run off the bottom of the window.
-  const MENU_GAP = 4;
-  const MENU_ESTIMATED_HEIGHT = 120;
+  let undoToastId: string | undefined;
 
   // Navigate to insurance claim when clicking on a virtual insurance occurrence
   function handleOccurrenceClick() {
@@ -188,7 +183,7 @@
       success('Date updated');
       editingDate = false;
       editingDateValue = '';
-      dispatch('updated');
+      dispatch('updated', { fromDialog: false });
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Failed to update date');
     } finally {
@@ -212,28 +207,35 @@
 
   function handleEditCloseModalSaved() {
     showEditCloseModal = false;
-    dispatch('updated');
+    dispatch('updated', { fromDialog: true });
   }
 
-  function handleEditCloseModalClosed() {
+  function handleEditCloseModalClosed(event: CustomEvent<{ toastId?: string } | undefined>) {
     showEditCloseModal = false;
-    dispatch('updated');
+    undoToastId = event.detail?.toastId;
+    dispatch('updated', { fromDialog: true });
   }
 
-  async function handleReopen() {
+  // quiet: from the toast's Undo, where the row changing back is confirmation enough
+  async function handleReopen(quiet = false) {
     if (saving || readOnly) return;
     saving = true;
 
     try {
       await apiClient.post(`${apiBase}/reopen`, {});
-      success('Reopened');
-      dispatch('updated');
+      if (!quiet) success('Reopened');
+      dispatch('updated', { fromDialog: false });
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Failed to reopen');
     } finally {
       saving = false;
     }
   }
+
+  // An Undo that outlives its row would reopen a payment nobody is looking at
+  onDestroy(() => {
+    if (undoToastId) removeToast(undoToastId);
+  });
 
   // Delete occurrence
   function confirmDelete() {
@@ -257,7 +259,7 @@
     try {
       await apiClient.deletePath(apiBase);
       success('Occurrence deleted');
-      dispatch('updated');
+      dispatch('updated', { fromDialog: true });
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Failed to delete');
     } finally {
@@ -284,7 +286,6 @@
       : `Move this payment to ${nextMonthLabel}? This month will show it as skipped ($0) with a note.`;
 
   function handleMoveFromMenu() {
-    closeOverflowMenu();
     showMoveConfirm = true;
   }
 
@@ -297,7 +298,7 @@
         message?: string;
       };
       success(result?.message ?? `Moved to ${nextMonthLabel}`);
-      dispatch('updated');
+      dispatch('updated', { fromDialog: true });
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Failed to move');
     } finally {
@@ -307,7 +308,6 @@
 
   // Copy/Move to next month
   function handleCopyToMonth() {
-    closeOverflowMenu();
     showCopyMoveModal = true;
   }
 
@@ -317,61 +317,31 @@
 
   function handleCopyMoveCompleted() {
     showCopyMoveModal = false;
-    dispatch('updated');
+    dispatch('updated', { fromDialog: true });
   }
 
-  // Overflow menu click-outside handler
-  function handleClickOutside(event: MouseEvent) {
-    if (overflowMenuRef && !overflowMenuRef.contains(event.target as Node)) {
-      showOverflowMenu = false;
-    }
-  }
-
-  function toggleOverflowMenu(event: MouseEvent) {
-    event.stopPropagation();
-    if (!showOverflowMenu && overflowBtnRef) {
-      // Anchor the menu's right edge to the button so it never overhangs it
-      const rect = overflowBtnRef.getBoundingClientRect();
-      const right = window.innerWidth - rect.right;
-      menuStyle =
-        rect.bottom + MENU_GAP + MENU_ESTIMATED_HEIGHT > window.innerHeight
-          ? `bottom: ${window.innerHeight - rect.top + MENU_GAP}px; right: ${right}px;`
-          : `top: ${rect.bottom + MENU_GAP}px; right: ${right}px;`;
-    }
-    showOverflowMenu = !showOverflowMenu;
-  }
-
-  function closeOverflowMenu() {
-    showOverflowMenu = false;
-  }
-
-  // View details action - opens the edit modal in view mode
-  function handleViewDetails() {
-    closeOverflowMenu();
+  // Opens the same dialog without the payment fields, to change the amount or due day
+  function handleEditPlan() {
     openEditCloseModal();
     editMode = 'plan';
   }
 
-  // Delete action from overflow menu
-  function handleDeleteFromMenu() {
-    closeOverflowMenu();
-    confirmDelete();
-  }
+  // What the row offers. Recording sits in the Paid column; the rest is in the menu.
+  $: canRecord = !readOnly && !isProtected && !occurrence.is_closed;
+  $: canReopen = !readOnly && !isProtected && occurrence.is_closed;
+  $: hasMenu = canRecord || canReopen || canMoveToNextMonth || canCopyToMonth || canDelete;
+  $: recordLabel = type === 'bill' ? 'Pay' : 'Receive';
 
-  // The menu is fixed-position, so close it rather than let it drift when the page scrolls
-  function handleScroll() {
-    if (showOverflowMenu) showOverflowMenu = false;
-  }
-
-  onMount(() => {
-    document.addEventListener('click', handleClickOutside);
-    window.addEventListener('scroll', handleScroll, true);
-  });
-
-  onDestroy(() => {
-    document.removeEventListener('click', handleClickOutside);
-    window.removeEventListener('scroll', handleScroll, true);
-  });
+  // Days past the expected date for a payment that is still open
+  $: daysLate =
+    occurrence.is_closed || isProtected
+      ? 0
+      : Math.round(
+          (parseLocalDate(getTodayDateString()).getTime() -
+            parseLocalDate(occurrence.expected_date).getTime()) /
+            86_400_000
+        );
+  $: isLate = daysLate > 0;
 
   function formatShortDate(dateStr: string): string {
     const [year, monthNum, day] = dateStr.split('-').map(Number);
@@ -393,14 +363,18 @@
         : type === 'bill'
           ? 'Paid'
           : 'Received'
-      : type === 'bill'
-        ? 'Open'
-        : 'Expected';
+      : isLate
+        ? `${daysLate} day${daysLate === 1 ? '' : 's'} late`
+        : type === 'bill'
+          ? 'Open'
+          : 'Expected';
   $: statusTone = insuranceDisplay
     ? insuranceDisplay.tone
     : occurrence.is_closed && occurrence.expected_amount > 0
       ? 'success'
-      : 'neutral';
+      : isLate
+        ? 'warning'
+        : 'neutral';
   $: canMarkReceived =
     !readOnly &&
     occurrence.submission_status === 'approved' &&
@@ -416,7 +390,7 @@
         date_paid: getTodayDateString(),
       });
       success(`${occurrence.plan_name ?? 'Insurance'} payment received`);
-      dispatch('updated');
+      dispatch('updated', { fromDialog: false });
     } catch (err) {
       showError(err instanceof Error ? err.message : 'Failed to mark received');
     } finally {
@@ -499,139 +473,154 @@
       {showExpectedAmount ? formatCurrency(occurrence.expected_amount) : '—'}
     </span>
     <span class="ledger-amount occ-amount" class:paid={occurrence.is_closed} data-col="paid">
-      {occurrence.is_closed ? formatCurrency(occurrence.expected_amount) : '—'}
+      {#if occurrence.is_closed}
+        {formatCurrency(occurrence.expected_amount)}
+      {:else if canMarkReceived}
+        <button
+          class="btn btn-sm btn-tonal"
+          on:click={markReceived}
+          disabled={saving}
+          aria-label="Receive {occurrence.plan_name ?? itemName}"
+          title="Mark received"
+        >
+          Receive
+        </button>
+      {:else if canRecord}
+        <button
+          class="btn btn-sm"
+          class:btn-tonal={!isLate}
+          class:btn-primary={isLate}
+          on:click={openEditCloseModal}
+          disabled={saving}
+          aria-label="{recordLabel} {itemName}"
+          title={type === 'bill' ? 'Record payment' : 'Record receipt'}
+        >
+          {recordLabel}
+        </button>
+      {:else}
+        —
+      {/if}
     </span>
 
     <div class="ledger-actions">
-      {#if canMarkReceived}
-        <button class="btn btn-sm btn-primary" on:click={markReceived} disabled={saving}>
-          Mark received
-        </button>
-      {:else if isClickableInsuranceOccurrence}
-        <button class="btn btn-sm btn-secondary" on:click={handleOccurrenceClick}>View claim</button
-        >
-      {:else if isProtected}
-        <!-- Protected items (payoff bills, virtual insurance): no action buttons, state is auto-managed -->
-      {:else if occurrence.is_closed}
+      {#if isClickableInsuranceOccurrence}
         <button
-          class="btn btn-sm btn-secondary"
-          on:click={handleReopen}
-          disabled={saving || readOnly}
+          class="icon-btn"
+          on:click={handleOccurrenceClick}
+          aria-label="View claim for {itemName}"
+          title="View claim"
         >
-          Reopen
-        </button>
-      {:else}
-        <button
-          class="btn btn-sm btn-primary"
-          on:click={openEditCloseModal}
-          disabled={saving || readOnly}
-        >
-          {type === 'bill' ? 'Record payment' : 'Record receipt'}
-        </button>
-      {/if}
-
-      {#if canMoveToNextMonth || (!readOnly && ((!isProtected && !occurrence.is_closed) || canCopyToMonth || canDelete))}
-        <div class="overflow-menu-container" bind:this={overflowMenuRef}>
-          <button
-            class="icon-btn"
-            bind:this={overflowBtnRef}
-            on:click={toggleOverflowMenu}
-            disabled={saving}
-            aria-label="More options for {itemName}"
-            title="More options"
-            aria-haspopup="true"
-            aria-expanded={showOverflowMenu}
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
           >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-              <circle cx="12" cy="5" r="1.75" />
-              <circle cx="12" cy="12" r="1.75" />
-              <circle cx="12" cy="19" r="1.75" />
-            </svg>
-          </button>
-
-          {#if showOverflowMenu}
-            <div class="overflow-menu" role="menu" style={menuStyle}>
-              {#if !readOnly && !occurrence.is_closed && !isProtected}
-                <button class="overflow-menu-item" on:click={handleViewDetails} role="menuitem">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 20h9" />
-                    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
-                  </svg>
-                  Edit plan
-                </button>
-              {/if}
-              {#if canMoveToNextMonth}
-                <button class="overflow-menu-item" on:click={handleMoveFromMenu} role="menuitem">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M5 12h14" />
-                    <path d="M13 6l6 6-6 6" />
-                  </svg>
-                  Move to next month…
-                </button>
-              {/if}
-              {#if canCopyToMonth}
-                <button class="overflow-menu-item" on:click={handleCopyToMonth} role="menuitem">
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
-                  >
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                  Copy to next month…
-                </button>
-              {/if}
-              {#if canDelete}
-                <button
-                  class="overflow-menu-item danger"
-                  on:click={handleDeleteFromMenu}
-                  role="menuitem"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
-                  >
-                    <polyline points="3 6 5 6 21 6" />
-                    <path
-                      d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
-                    />
-                  </svg>
-                  Delete
-                </button>
-              {/if}
-            </div>
+            <path d="M5 12h14" />
+            <path d="M13 6l6 6-6 6" />
+          </svg>
+        </button>
+      {:else if hasMenu}
+        <RowMenu label="More options for {itemName}" disabled={saving}>
+          {#if canReopen}
+            <button class="menu-item" on:click={() => handleReopen()} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 7v6h6" />
+                <path d="M21 17a9 9 0 0 0-15-6.7L3 13" />
+              </svg>
+              {type === 'bill' ? 'Reopen payment' : 'Reopen receipt'}
+            </button>
           {/if}
-        </div>
+          {#if canRecord}
+            <button class="menu-item" on:click={handleEditPlan} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+              </svg>
+              Edit plan
+            </button>
+          {/if}
+          {#if canMoveToNextMonth}
+            <button class="menu-item" on:click={handleMoveFromMenu} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M5 12h14" />
+                <path d="M13 6l6 6-6 6" />
+              </svg>
+              Move to next month…
+            </button>
+          {/if}
+          {#if canCopyToMonth}
+            <button class="menu-item" on:click={handleCopyToMonth} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              Copy to next month…
+            </button>
+          {/if}
+          {#if canDelete}
+            <button class="menu-item danger" on:click={confirmDelete} role="menuitem">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <polyline points="3 6 5 6 21 6" />
+                <path
+                  d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"
+                />
+              </svg>
+              Delete
+            </button>
+          {/if}
+        </RowMenu>
       {/if}
     </div>
   </div>
@@ -654,6 +643,7 @@
   expectedDate={occurrence.expected_date}
   existingNotes={occurrence.notes ?? ''}
   existingPaymentSourceId={occurrence.payment_source_id ?? defaultPaymentSourceId}
+  onUndo={() => handleReopen(true)}
   on:close={handleEditCloseModalClose}
   on:saved={handleEditCloseModalSaved}
   on:closed={handleEditCloseModalClosed}
@@ -831,48 +821,5 @@
     font-size: var(--font-size-xs);
     color: var(--text-secondary);
     font-style: italic;
-  }
-
-  .overflow-menu-container {
-    position: relative;
-  }
-
-  .overflow-menu {
-    position: fixed;
-    min-width: calc(var(--space-8) * 5);
-    padding: var(--space-1) 0;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-default);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-md);
-    z-index: var(--z-dropdown);
-  }
-
-  .overflow-menu-item {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    width: 100%;
-    height: var(--control-height-sm);
-    padding: 0 var(--space-3);
-    border: none;
-    background: transparent;
-    color: var(--text-primary);
-    font-size: var(--font-size-sm);
-    text-align: left;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .overflow-menu-item:hover {
-    background: var(--bg-hover);
-  }
-
-  .overflow-menu-item.danger {
-    color: var(--error);
-  }
-
-  .overflow-menu-item.danger:hover {
-    background: var(--error-bg);
   }
 </style>

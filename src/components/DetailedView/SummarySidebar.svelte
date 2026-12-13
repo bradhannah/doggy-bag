@@ -4,7 +4,8 @@
   import { isDebtAccount, formatBalanceForDisplay } from '../../stores/payment-sources';
   import { apiUrl } from '$lib/api/client';
   import { success, error as showError } from '../../stores/toast';
-  import { formatCurrency } from '$lib/utils/format';
+  import { formatCurrency, getTodayDateString } from '$lib/utils/format';
+  import { bankLabel } from '$lib/dashboard/overview';
 
   const dispatch = createEventDispatcher();
 
@@ -465,12 +466,12 @@
 
   <!-- Box 3: Left Over -->
   <div class="sidebar-box leftover-box" class:invalid={!leftoverBreakdown?.isValid}>
-    <h3 class="box-title">Left Over</h3>
+    <h3 class="box-title">Left at month end</h3>
 
     {#if leftoverBreakdown?.isValid}
       <div class="leftover-calc">
         <div class="calc-row">
-          <span class="calc-label">Bank Balances</span>
+          <span class="calc-label">{bankLabel(month, getTodayDateString())}</span>
           <span class="calc-value">{formatCurrency(leftoverBreakdown?.bankBalances ?? 0)}</span>
         </div>
         <div class="calc-row">
@@ -480,7 +481,7 @@
           >
         </div>
         <div class="calc-row">
-          <span class="calc-label">Bills still to pay</span>
+          <span class="calc-label">Expenses still to pay</span>
           <span class="calc-value expense"
             >{formatCurrency(-(leftoverBreakdown?.remainingExpenses ?? 0))}</span
           >
@@ -499,43 +500,6 @@
       </div>
     {/if}
   </div>
-
-  <!-- Box 4: Quick Add -->
-  {#if !readOnly}
-    <div class="sidebar-box quick-add-box">
-      <h3 class="box-title">Quick Add</h3>
-      <div class="quick-add-buttons">
-        <button
-          class="quick-add-btn expense"
-          on:click={() => dispatch('openAdHocForm', { type: 'bill' })}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="M12 5v14m-7-7h14"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
-          Add bill
-        </button>
-        <button
-          class="quick-add-btn income"
-          on:click={() => dispatch('openAdHocForm', { type: 'income' })}
-        >
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="M12 5v14m-7-7h14"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-            />
-          </svg>
-          Add income
-        </button>
-      </div>
-    </div>
-  {/if}
 </aside>
 
 <style>
@@ -652,8 +616,9 @@
 
   .balance-name {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-2);
+    gap: 0 var(--space-2);
     min-height: var(--control-height-sm);
     color: var(--text-secondary);
   }
@@ -668,8 +633,10 @@
     color: var(--success);
   }
 
+  /* Never narrower than its own text: a long account name wraps instead */
   .balance-value {
     display: inline-flex;
+    flex-shrink: 0;
     align-items: center;
     justify-content: flex-end;
     height: var(--control-height-sm);
@@ -953,56 +920,6 @@
 
   .summary-sidebar::-webkit-scrollbar-thumb:hover {
     background: var(--border-hover);
-  }
-
-  /* Quick Add Box */
-  .quick-add-box {
-    background: var(--bg-surface);
-  }
-
-  .quick-add-buttons {
-    display: flex;
-    gap: var(--space-2);
-  }
-
-  .quick-add-btn {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-1);
-    height: var(--control-height);
-    padding: 0 var(--space-2);
-    white-space: nowrap;
-    font-size: var(--font-size-sm);
-    font-weight: 500;
-    border-radius: var(--radius-md);
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-
-  .quick-add-btn.expense {
-    background: var(--error-bg);
-    border: 1px solid var(--error-border);
-    color: var(--error);
-  }
-
-  .quick-add-btn.expense:hover {
-    background: var(--error);
-    border-color: var(--error);
-    color: var(--text-inverse);
-  }
-
-  .quick-add-btn.income {
-    background: var(--success-bg);
-    border: 1px solid var(--success-border);
-    color: var(--success);
-  }
-
-  .quick-add-btn.income:hover {
-    background: var(--success);
-    border-color: var(--success);
-    color: var(--text-inverse);
   }
 
   @media (max-width: 68.75rem) {

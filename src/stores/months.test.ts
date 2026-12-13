@@ -178,6 +178,52 @@ describe('Months Store', () => {
       expect(loadingDuringFetch).toBe(true);
     });
 
+    it('keeps saying a month exists while that same month reloads', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ ...sampleMonthlyData, is_read_only: true }),
+      });
+      await monthsStore.loadMonth('2025-01');
+
+      let duringReload = { exists: false, readOnly: false, loading: false };
+      mockFetch.mockImplementationOnce(() => {
+        duringReload = {
+          exists: get(monthExists),
+          readOnly: get(monthIsReadOnly),
+          loading: get(monthlyLoading),
+        };
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve(sampleMonthlyData),
+        });
+      });
+      await monthsStore.loadMonth('2025-01');
+
+      expect(duringReload).toEqual({ exists: true, readOnly: true, loading: true });
+      expect(get(monthIsReadOnly)).toBe(false);
+    });
+
+    it('forgets the old month while a different month loads', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(sampleMonthlyData),
+      });
+      await monthsStore.loadMonth('2025-01');
+
+      let existsDuringLoad = true;
+      mockFetch.mockImplementationOnce(() => {
+        existsDuringLoad = get(monthExists);
+        return Promise.resolve({ ok: false, status: 404 });
+      });
+      await monthsStore.loadMonth('2025-02');
+
+      expect(existsDuringLoad).toBe(false);
+      expect(get(monthlyData)).toBeNull();
+    });
+
     it('handles read-only months', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
