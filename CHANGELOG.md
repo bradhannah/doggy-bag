@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-12
+
+### Added
+
+- A new **Dashboard** that shows where the month stands at a glance: what will be left at month end, income and expenses as bars (received or paid, late, still open), late items with Pay and Receive buttons, the next 7 days, month over month, and bank balances.
+- Insurance **documents open beside their claim**, with tabs for the claim's other documents, zoom, Back and Open in browser. **Download** saves a copy in your Downloads folder and never replaces a file that is already there.
+- **Undo** on the confirmation message after recording a payment in full.
+
+### Changed
+
+- On the Budget page, **Pay** and **Receive** sit in the Paid column and stand out when an item is late. The other row actions are in one menu per row.
+- **Add bill** and **Add income** at the top of each panel replace the per-category add buttons and the sidebar's Quick Add box.
+- The sidebar's Left Over box is now **Left at month end** and uses the same words as the Dashboard.
+- Every insurance claim row starts with the **service date**, and claims are sorted by it.
+
+### Fixed
+
+- Recording a payment often needed two clicks. The list was rebuilt after each save, which lost the next click and put the cursor back in Find. The list now updates in place, a row you just changed keeps its place, and the app window accepts the first click when it is in the background.
+- Find shows "No matches" instead of empty tables when nothing matches.
+- A long card name no longer squeezes the balance button beside it.
+
 ## [0.15.0] - 2026-10-31
 
 ### Added
